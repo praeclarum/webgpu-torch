@@ -89,7 +89,11 @@ async function runBenchmarksAsync($benchmarksDiv) {
     
     // Getting adapter info to set in the table
     const adapter = await navigator.gpu?.requestAdapter();
-    const adapterInfo = adapter?.info?.description ?? 'Unknown GPU';
+    const info = adapter?.info;
+    // Browsers often leave description empty, so fall back to vendor and architecture
+    const adapterInfo = info?.description ||
+        [info?.vendor, info?.architecture].filter(Boolean).join(' ') ||
+        'Unknown GPU';
     const hs = ['Benchmark', 'Time (ms) on ' + adapterInfo];
     for (let ok of otherKeys) {
         hs.push(otherResults[ok].device_name);
