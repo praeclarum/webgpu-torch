@@ -16,6 +16,16 @@ const binaryTestValues = [
     -0.5, 0.0, 0.3
 ];
 
+const selectedOps = process.argv.slice(2);
+for (const name of selectedOps) {
+    if (!opKernelSpecs.some(([opSpec]) => opSpec.name === name)) {
+        throw new Error(`Unknown op: ${name}`);
+    }
+}
+const selectedKernelSpecs = opKernelSpecs.filter(
+    ([opSpec]) => selectedOps.length === 0 || selectedOps.includes(opSpec.name)
+);
+
 const absSrcDir = fs.realpathSync(__dirname + "/../src");
 console.log("src dir:", absSrcDir);
 const pythonTestsPath = `${absSrcDir}/../scripts/testgen_tests.py`;
@@ -76,7 +86,7 @@ function writePythonTests() {
         // if (kernelName == "xlogy") return false; // Test values create too much trouble
         return true;
     }
-    for (var [opSpec, kernelSpec] of opKernelSpecs) {
+    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
         if (!shouldOutputKernelSpec(kernelSpec))
             continue;        
         const opName = opSpec.name;
@@ -164,7 +174,7 @@ function writePythonTests() {
             let i = 0;
             for (const v1 of binaryTestValues) {
                 for (const v2 of binaryTestValues) {
-                    let scalar = (i === 0) && (kernelName !== "atan2" && kernelName !== "hypot" && kernelName !== "ldexp" && kernelName !== "logaddexp" && kernelName !== "logaddexp2");
+                    let scalar = !isInplace && (i === 0) && (kernelName !== "atan2" && kernelName !== "hypot" && kernelName !== "ldexp" && kernelName !== "logaddexp" && kernelName !== "logaddexp2");
                     w.writeLine(`test_${kernelName}_value([${v1}], [${v2}], ${scalar?'True':'False'})`);
                     i++;
                 }
@@ -184,7 +194,7 @@ function writePythonTests() {
     }
     w.writeLine(`if __name__ == "__main__":`);
     w.indent();
-    for (var [opSpec, kernelSpec] of opKernelSpecs) {
+    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
         if (!shouldOutputKernelSpec(kernelSpec))
             continue;        
         const kernelName = kernelSpec.name;
@@ -213,6 +223,9 @@ function runPythonTests() {
     if (stderr.length > 0) {
         console.error(stderr);
     }
+    if (pythonResult.status !== 0) {
+        throw new Error("PyTorch test generation failed");
+    }
 }
 runPythonTests();
 
@@ -231,9 +244,10 @@ for (const [opName, kernelName, inputs, outputs, grads, gradError] of pythonTest
 }
 
 function writeTypeScriptTestCode() {
-    const w = new CodeWriter();
-    w.writeLine(`import { runOpgenTestForward as f, runOpgenTestBackward as b } from "./ops_opgen_test_support";`);
+    const header = `import { runOpgenTestForward as f, runOpgenTestBackward as b } from "./ops_opgen_test_support";\n`;
+    const kernelTests: { [name: string]: string } = {};
     for (var kernelName in resultsByKernelName) {
+        const w = new CodeWriter();
         const results = resultsByKernelName[kernelName];
         const isInPlace = kernelName.endsWith("_");
         const isStrided = kernelName.includes("_strided");
@@ -253,8 +267,23 @@ function writeTypeScriptTestCode() {
                 w.writeLine(`});`);
             }
         }
+        kernelTests[kernelName] = w.toString() + "\n";
     }
-    writeFile(typeScriptTestsPath, w.toString());
+    let code = header;
+    if (selectedOps.length > 0 && fs.existsSync(typeScriptTestsPath)) {
+        const blocks = fs.readFileSync(typeScriptTestsPath, "utf8").split(/(?=^test\()/m);
+        const replaced = new Set<string>();
+        code = blocks.map(block => {
+            const kernelName = /^test\("([^("]+)\(/.exec(block)?.[1];
+            if (!kernelName || !(kernelName in kernelTests)) return block;
+            if (replaced.has(kernelName)) return "";
+            replaced.add(kernelName);
+            return kernelTests[kernelName];
+        }).join("");
+        for (const kernelName of replaced) delete kernelTests[kernelName];
+    }
+    code += Object.values(kernelTests).join("");
+    writeFile(typeScriptTestsPath, code.trimEnd());
 }
 writeTypeScriptTestCode();
 
