@@ -12,6 +12,7 @@ import {
     getKernelShaderCode,
     getShaderTypeElementByteSize,
 } from "./kernel";
+import { ParamBufferCache } from "./param_buffer_cache";
 import { GPUBufferStorage, UntypedStorage } from "./storage";
 
 export class KernelWebGPU extends Kernel {
@@ -136,6 +137,7 @@ export class KernelWebGPU extends Kernel {
         if (timeIt) {
             console.time("kernel " + this.key + " (run #" + runId + ")");
         }
+        // Submit before any later param lookup can recycle the params buffer
         this._gpuDevice.queue.submit([gpuCommands]);
         if (timeIt) {
             this._gpuDevice.queue.onSubmittedWorkDone().then(() => {
@@ -147,26 +149,41 @@ export class KernelWebGPU extends Kernel {
         // Return the storage output buffers
         return storageOutputs;
     }
-    cachedParamBuffers: { [paramsId: string]: GPUBuffer } = {};
-    private getParamsBuffer(paramValues: number[]) {
-        // Check if the params buffer is already cached
-        const paramsId = paramValues.join(",");
-        if (this.cachedParamBuffers[paramsId]) {
-            return this.cachedParamBuffers[paramsId];
-        }
-
-        // Build the params buffer
+    /**
+     * Parameter buffers keyed by parameter values, bounded per kernel.
+     * Evicted buffers are recycled with `queue.writeBuffer`, which is safe
+     * because `run` submits every dispatch before the next lookup.
+     */
+    readonly paramsBufferCache: ParamBufferCache<GPUBuffer> =
+        new ParamBufferCache<GPUBuffer>({
+            create: (data) => {
+                const buffer = this._gpuDevice.createBuffer({
+                    mappedAtCreation: true,
+                    size: data.byteLength,
+                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                });
+                new Uint8Array(buffer.getMappedRange()).set(
+                    new Uint8Array(data)
+                );
+                buffer.unmap();
+                return buffer;
+            },
+            write: (buffer, data) => {
+                this._gpuDevice.queue.writeBuffer(buffer, 0, data);
+            },
+        });
+    private getParamsBuffer(paramValues: number[]): GPUBuffer {
+        return this.paramsBufferCache.get(paramValues.join(","), () =>
+            this.getParamsData(paramValues)
+        );
+    }
+    private getParamsData(paramValues: number[]): ArrayBuffer {
         let paramsBufferSize = 0;
         for (let i = 0; i < this.spec.parameters.length; i++) {
             const param = this.spec.parameters[i];
             paramsBufferSize += getShaderTypeElementByteSize(param.shaderType);
         }
-        const paramsBuffer = this._gpuDevice.createBuffer({
-            mappedAtCreation: true,
-            size: paramsBufferSize,
-            usage: GPUBufferUsage.STORAGE,
-        });
-        const paramsArrayBuffer = paramsBuffer.getMappedRange();
+        const paramsArrayBuffer = new ArrayBuffer(paramsBufferSize);
         for (let paramDtype of ["u32", "f32"]) {
             let paramsArray = new (
                 paramDtype === "u32" ? Uint32Array : Float32Array
@@ -178,10 +195,7 @@ export class KernelWebGPU extends Kernel {
                 }
             }
         }
-        paramsBuffer.unmap();
-        // Cache the params buffer
-        this.cachedParamBuffers[paramsId] = paramsBuffer;
-        return paramsBuffer;
+        return paramsArrayBuffer;
     }
     private getStorageInputBuffer(
         inputSpec: KernelInputSpec,
