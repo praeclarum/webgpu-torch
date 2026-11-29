@@ -2,6 +2,8 @@
 
 Guidance for coding agents working on webgpu-torch: a PyTorch-style tensor, autograd and `nn` library written in TypeScript that runs on WebGPU, with a CPU fallback.
 
+**Speed is the point of this library.** It is meant for real workloads, not toy examples. Every kernel and graph change is judged on GPU performance. Never trade speed for implementation convenience: no hidden copies, no forced `contiguous()`, no extra dispatches where one would do.
+
 ## Commands
 
 | Task | Command |
@@ -83,16 +85,25 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 - `_strided` takes per-dimension strides for input, other and output as parameters and is used when an operand is not contiguous. Broadcast dimensions are expressed as stride `0`.
 - `_dim` reduces along one dimension; `dim` and `maxdim` are config values baked into the shader.
 
-### Rank limit and stride tiers
+### Rank limit and elementwise stride tiers
 
 - Maximum tensor rank is 8. Reject higher ranks with a clear error; do not add ranks above 8.
-- Stride handling is tiered so the common case pays nothing. Kernels are generated per tier and the cheapest tier that fits is selected at call time:
-  1. contiguous (natural strides): flat index, no stride math;
-  2. strided, rank ≤ 4;
-  3. strided, rank ≤ 8.
+- Elementwise op-table kernels come in two tiers. The cheapest tier that fits is selected at call time:
+  1. **contiguous**: every operand has the output's shape and natural strides. Flat index, only `size` is passed, no index math;
+  2. **strided**, rank ≤ 8: output shape plus per-operand strides. Broadcast dimensions are stride `0`.
+- Before choosing a tier, merge adjacent dimensions that are contiguous with each other in every operand, as PyTorch's TensorIterator does. Merging often reduces a strided call to rank 1 or 2, or to the contiguous tier.
 - Tiers differ only in generated index math and parameter count. Op semantics (`forward`/`backward` in the op table) must not depend on the tier.
-- Generate the tiers from a dimension count in `opgen.ts`; never hand-unroll or hardcode `4`. Unused leading dimensions are padded (shape `1`, stride `0` for inputs).
+- Generate the strided tier from a dimension count in `opgen.ts`; never hand-unroll or hardcode a rank. Unused leading dimensions are padded (shape `1`, stride `0` for inputs).
 - Tier selection belongs in the generated call sites (`scripts/codegen.ts`), keyed on rank and contiguity, not in individual ops.
+
+### Advanced kernels
+
+The two tiers apply only to elementwise kernels. Reductions over a dimension, matmul, convolution, pooling, normalization, attention, gather and scatter define their own parameters from what the op means, such as batch, channels, spatial sizes, kernel size, stride, padding and dilation.
+
+- **Never require contiguous input.** Take a stride for every dimension of every operand, and read views (transposed, sliced, permuted, broadcast) in place without a copy.
+- Specialize where it pays off, never by restricting inputs: tile for shared memory, vectorize loads, and bake layout facts known at dispatch (for example "innermost stride is 1") into `config` so the compiler drops dead index math.
+- Design for the hard cases, not just the textbook one: depthwise and grouped convolution, 1×1 and strided convolution, batched and transposed matmul, and reductions over a non-innermost dimension. Many of these are bound by memory bandwidth, so access patterns matter more than arithmetic.
+- Back performance claims with benchmarks on a real GPU (`web/benchmarks/`).
 
 ## Kernels
 
@@ -116,6 +127,8 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 ## Tensors, views and lazy execution
 
 - A `Tensor` is a handle to a `GraphNodeOutputRef` plus `shape`, `strides`, `dtype` and `device`. It does not own a buffer directly.
+- Shapes are host-side `number[]`, never tensors; dispatch must never need a GPU readback to learn a size. ONNX shape subgraphs (`Shape`, `Gather`, `Concat`, ...) are evaluated on the host in `nn_onnx.ts`. Decode int64 exactly (`BigInt`); values must be safe integers or saturate where the op clamps anyway, never silently clipped or rounded.
+- Kernels currently compute in float32 only. Integer tensors may be stored, but ops on unsupported dtypes must throw rather than reinterpret bytes.
 - `runKernel` does not execute anything. It creates a `KernelNode`. Work happens when storage is needed: `tensor.storage`, `toArrayAsync()`, or `eager()`.
 - Execution (`run` in `graph.ts`) topologically sorts the pending subgraph, computes liveness, and recycles temporary buffers between nodes of equal byte size. Only requested outputs and nodes referenced more than once keep their storage.
 - Views (`reshape`, `view`, `squeeze`, `unsqueeze`, `t`, `expand`, `flatten`) go through `Tensor.withShape`, which creates a `ViewNode` sharing the input's storage. A view is described by shape and strides alone. Any kernel receiving a tensor must therefore honour its strides or require contiguity.
