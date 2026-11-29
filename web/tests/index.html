@@ -10,6 +10,7 @@
     <h1><a href="../">webgpu-torch</a> tests</h1>
     <div id="tests"></div>
     <script src="testfw.js"></script>
+    <script src="testfw_selftest.js"></script>
     <script>
         test("webgpu is supported", () => {
             expect(tests.hasWebGPU()).toBe(true);
@@ -27,7 +28,8 @@
             await tests.initWebGPUAsync();
             await runTestsAsync(document.getElementById("tests"));
         }
-        run();
+        // Browser automation must await this promise and exit nonzero if it rejects.
+        window.testRunPromise = run();
     </script>
 </body>
 </html>
