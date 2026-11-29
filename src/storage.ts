@@ -1,7 +1,12 @@
 import { Device } from "./device";
 import { DeviceWebGPU } from "./device_webgpu";
 import { cpuDevice } from "./devices";
-import { ATypedArray, Dtype, dtypedBufferToTypedArray } from "./dtype";
+import {
+    ATypedArray,
+    Dtype,
+    dtypedBufferToTypedArray,
+    isFloat16Array,
+} from "./dtype";
 import { Shape, Strides, defaultStrides, shapeSize } from "./shape";
 
 export type TensorArrayData = Array<number | TensorArrayData>;
@@ -50,13 +55,16 @@ export class ArrayBufferStorage extends UntypedStorage {
             this._buffer = byteSize;
             this._byteSize = byteSize.byteLength;
         } else if (byteSize instanceof Uint8Array) {
-            this._buffer = byteSize.buffer;
+            this._buffer = byteSize.buffer as ArrayBuffer;
+            this._byteSize = byteSize.byteLength;
+        } else if (isFloat16Array(byteSize)) {
+            this._buffer = byteSize.buffer as ArrayBuffer;
             this._byteSize = byteSize.byteLength;
         } else if (byteSize instanceof Int32Array) {
-            this._buffer = byteSize.buffer;
+            this._buffer = byteSize.buffer as ArrayBuffer;
             this._byteSize = byteSize.byteLength;
         } else if (byteSize instanceof Float32Array) {
-            this._buffer = byteSize.buffer;
+            this._buffer = byteSize.buffer as ArrayBuffer;
             this._byteSize = byteSize.byteLength;
         } else {
             throw new Error(
