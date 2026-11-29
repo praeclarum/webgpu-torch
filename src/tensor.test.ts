@@ -80,6 +80,40 @@ test("tensor init", async () => {
     ]);
 });
 
+test("tensor readback respects transposed strides", async () => {
+    const x = tensor([[1, 2, 3], [4, 5, 6]]).t();
+    expect(await x.toArrayAsync()).toEqual([[1, 4], [2, 5], [3, 6]]);
+});
+
+test("tensor readback respects zero and non-unit strides", async () => {
+    const broadcast = new Tensor({ data: [1, 2], shape: [2, 3], strides: [1, 0] });
+    expect(await broadcast.toArrayAsync()).toEqual([[1, 1, 1], [2, 2, 2]]);
+    const strided = new Tensor({ data: [1, 2, 3, 4, 5], shape: [3], strides: [2] });
+    expect(await strided.toArrayAsync()).toEqual([1, 3, 5]);
+    const repeated = new Tensor({ data: [7], shape: [3], strides: [0] });
+    expect(await repeated.toArrayAsync()).toEqual([7, 7, 7]);
+});
+
+test("tensor readback respects logical shape", async () => {
+    const data = [1, 2, 3, 4];
+    expect(await new Tensor({ data, shape: [2], strides: [1] }).toArrayAsync()).toEqual([1, 2]);
+    expect(await new Tensor({ data, shape: [0], strides: [1] }).toArrayAsync()).toEqual([]);
+    expect(await new Tensor({ data, shape: [2, 0, 3], strides: [3, 3, 1] }).toArrayAsync()).toEqual([[], []]);
+    expect(await new Tensor({ data, shape: [2, 2, 0], strides: [4, 2, 1] }).toArrayAsync()).toEqual([[[], []], [[], []]]);
+    expect(await tensor([]).toArrayAsync()).toEqual([]);
+    expect(await tensor(7).toArrayAsync()).toEqual(7);
+    expect(await tensor([1, 2, 3]).toArrayAsync()).toEqual([1, 2, 3]);
+});
+
+test("tensor readback respects rank eight strides", async () => {
+    const x = new Tensor({
+        data: [1, 2, 3, 4],
+        shape: [1, 1, 1, 1, 1, 1, 2, 2],
+        strides: [0, 0, 0, 0, 0, 0, 1, 2],
+    });
+    expect(await x.toArrayAsync()).toEqual([[[[[[[[1, 3], [2, 4]]]]]]]]);
+});
+
 test("add_ vectors", async () => {
     const a = tensor([1, 2, 3]);
     const b = tensor([100, 200, 300]);
