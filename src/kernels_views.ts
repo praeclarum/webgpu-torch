@@ -20,11 +20,17 @@ for (let rank = 0; rank <= 8; rank++) {
     remaining = u32(remaining / parameters.shape${dim});
     inputIndex = inputIndex + coordinate${dim} * parameters.stride${dim};`;
             if (operation === "add") {
-                parameters.push({ name: `otherStride${dim}`, shaderType: "u32" });
+                parameters.push({
+                    name: `otherStride${dim}`,
+                    shaderType: "u32",
+                });
                 indexCode += `
     otherIndex = otherIndex + coordinate${dim} * parameters.otherStride${dim};`;
             } else if (operation === "expand") {
-                parameters.push({ name: `reduceShape${dim}`, shaderType: "u32" });
+                parameters.push({
+                    name: `reduceShape${dim}`,
+                    shaderType: "u32",
+                });
                 reduceCode += `
         let reduceCoordinate${dim} = reduction % parameters.reduceShape${dim};
         reduction = u32(reduction / parameters.reduceShape${dim});
@@ -34,8 +40,9 @@ for (let rank = 0; rank <= 8; rank++) {
         if (operation === "expand") {
             parameters.push({ name: "reduceSize", shaderType: "u32" });
         }
-        const shader = operation === "expand"
-            ? `
+        const shader =
+            operation === "expand"
+                ? `
     var value = 0.0;
     for (var r = 0u; r < parameters.reduceSize; r++) {
         var reduction = r;
@@ -44,7 +51,9 @@ for (let rank = 0; rank <= 8; rank++) {
         value = value + input[reduceIndex];
     }
     output[index] = value;`
-            : `output[index] = input[inputIndex]${operation === "add" ? " + other[otherIndex]" : ""};`;
+                : `output[index] = input[inputIndex]${
+                      operation === "add" ? " + other[otherIndex]" : ""
+                  };`;
         kernels[name] = {
             name,
             config: [],
@@ -55,7 +64,9 @@ for (let rank = 0; rank <= 8; rank++) {
                     ? [{ name: "other", shaderType: "array<f32>" as const }]
                     : []),
             ],
-            outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+            outputs: [
+                { name: "output", shaderType: "array<f32>", size: "size" },
+            ],
             workgroupSize: [256, 1, 1],
             workgroupCount: ["size / 256", 1, 1],
             shader: `

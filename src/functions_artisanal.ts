@@ -6,8 +6,9 @@ import {
 } from "./autograd";
 import { matmul } from "./ops_artisanal";
 import { sum } from "./ops_opgen";
-import { Shape, shapeSize, shapesAreEqual } from "./shape";
+import { Shape, shapeSize, shapesAreEqual, computeViewStrides } from "./shape";
 import { KernelParamsInput } from "./kernel";
+import { zeros } from "./factories";
 import type { Tensor } from "./tensor";
 
 function viewGradientParams(gradient: Tensor, shape: Shape): KernelParamsInput {
@@ -27,12 +28,9 @@ function viewGradientParams(gradient: Tensor, shape: Shape): KernelParamsInput {
 
 export function viewBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
     const shape: Shape = ctx.inputShape;
-    try {
-        return [gradient.view(shape)];
-    } catch (error) {
-        if (!(error instanceof Error) || !error.message.startsWith("Cannot view a tensor")) {
-            throw error;
-        }
+    const strides = computeViewStrides(gradient, shape);
+    if (strides !== null) {
+        return [gradient.withShape(shape, strides)];
     }
     // A transposed upstream gradient may not admit a storage-sharing reshape.
     return [gradient.runKernel(
@@ -48,6 +46,9 @@ export function transposeBackward(ctx: GradientContext, gradient: Tensor): Tenso
 export function expandBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
     const shape: Shape = ctx.inputShape;
     const leadingDims = gradient.ndim - shape.length;
+    if (gradient.numel() === 0) {
+        return [zeros(shape, gradient.dtype, gradient.device)];
+    }
     const paddedShape = Array(leadingDims).fill(1).concat(shape);
     const params = viewGradientParams(gradient, paddedShape);
     let reduceSize = 1;
@@ -64,6 +65,9 @@ export function expandBackward(ctx: GradientContext, gradient: Tensor): Tensor[]
 }
 
 export function addGradients(input: Tensor, other: Tensor): Tensor {
+    if (input.numel() === 0) {
+        return input;
+    }
     if (input.isContiguous && other.isContiguous && shapesAreEqual(input.shape, other.shape)) {
         return input.add(other);
     }

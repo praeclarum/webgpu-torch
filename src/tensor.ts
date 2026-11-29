@@ -373,7 +373,7 @@ export class Tensor extends TensorBase {
         }
         let grad: Tensor;
         if (gradient) {
-            grad = gradient;
+            grad = gradient.detach();
         } else {
             if (!this.isScalar) {
                 throw new Error(

@@ -5,6 +5,47 @@ import { linear } from "./ops_artisanal";
 import { Sequential } from "./nn_module";
 import { Linear } from "./nn_basic";
 import { ReLU, Sigmoid } from "./nn_opgen";
+import { defaultStrides } from "./shape";
+
+test("transpose gradients reach upstream elementwise functions in logical order", async () => {
+    const x = new Tensor({ data: [[1, 2, 3], [4, 5, 6]], requiresGrad: true });
+    const grad = new Tensor([[1, 2], [3, 4], [5, 6]]);
+    x.mul(2).t().backward(grad);
+    expect(await x.grad!.toArrayAsync()).toEqual([[2, 6, 10], [4, 8, 12]]);
+    const squareInput = new Tensor({ data: [[1, 2, 3], [4, 5, 6]], requiresGrad: true });
+    squareInput.square().t().backward(grad);
+    expect(await squareInput.grad!.toArrayAsync()).toEqual([[2, 12, 30], [16, 40, 72]]);
+    const a = new Tensor({ data: [[1, 2, 3], [4, 5, 6]], requiresGrad: true });
+    const b = new Tensor({ data: [[2, 3, 4], [5, 6, 7]], requiresGrad: true });
+    a.mul(b).t().backward(grad);
+    expect(await a.grad!.toArrayAsync()).toEqual([[2, 9, 20], [10, 24, 42]]);
+    expect(await b.grad!.toArrayAsync()).toEqual([[1, 6, 15], [8, 20, 36]]);
+});
+
+test("rank-eight views never require higher-rank intermediate views", async () => {
+    const inputShape = [2, 1, 1, 1, 1, 1, 1, 1];
+    const outputShape = [1, 2, 1, 1, 1, 1, 1, 1];
+    const x = new Tensor({ data: [1, 2], shape: inputShape, strides: defaultStrides(inputShape), requiresGrad: true });
+    const y = x.reshape(outputShape);
+    expect(y.shape).toEqual(outputShape);
+    expect(y.storage).toBe(x.storage);
+    y.backward(new Tensor({ data: [3, 7], shape: outputShape, strides: defaultStrides(outputShape) }));
+    expect(x.grad!.shape).toEqual(inputShape);
+    expect(await x.grad!.flatten().toArrayAsync()).toEqual([3, 7]);
+});
+
+test("empty expand gradients are zero and rank-eight expansions reduce correctly", async () => {
+    const scalar = new Tensor({ data: 2, requiresGrad: true });
+    scalar.expand([0]).backward(new Tensor([]));
+    expect(scalar.grad!.shape).toEqual([]);
+    expect(await scalar.grad!.toArrayAsync()).toBe(0);
+    const x = new Tensor({ data: [1, 2], requiresGrad: true });
+    const shape = [2, 1, 1, 1, 1, 1, 1, 2];
+    const y = x.expand(shape);
+    expect(y.storage).toBe(x.storage);
+    y.backward(new Tensor({ data: [1, 2, 3, 4], shape, strides: defaultStrides(shape) }));
+    expect(await x.grad!.toArrayAsync()).toEqual([4, 6]);
+});
 
 test("reshape and view preserve leaf gradients and storage", async () => {
     for (const useView of [false, true]) {
@@ -107,6 +148,7 @@ test("scalar and empty views preserve gradient shapes", async () => {
     expect(scalar.grad!.shape).toEqual([]);
     expect(await scalar.grad!.toArrayAsync()).toBe(7);
     const empty = new Tensor({ data: [], shape: [0, 2], strides: [2, 1], requiresGrad: true });
+    empty.view([2, 0]).backward(new Tensor({ data: [], shape: [2, 0], strides: [1, 1] }));
     empty.view([2, 0]).backward(new Tensor({ data: [], shape: [2, 0], strides: [1, 1] }));
     expect(empty.grad!.shape).toEqual([0, 2]);
     expect(await empty.grad!.toArrayAsync()).toEqual([]);
