@@ -28,6 +28,7 @@ Everything lives flat in `src/`. Data flows through these layers, top to bottom:
 | Public API | `index.ts`, `ops_opgen.ts`, `ops_artisanal.ts`, `factories.ts`, `tensor.ts` | `torch.add(a, b)` / `a.add(b)` style functions and `Tensor` methods |
 | NN | `nn_module.ts`, `nn_*.ts`, `init.ts`, `optim.ts`, `serialization.ts` | `Module`, `Parameter`, layers, initializers, optimizers, safetensors, ONNX |
 | Autograd | `autograd.ts`, `functions_opgen.ts`, `functions_artisanal.ts`, `ops_high.ts` | `AutoFunction` classes with `forward` / `setupContext` / `backward` |
+| Dispatch | `dispatch_elementwise.ts`, `dispatch_reduce.ts`, `dispatch_matmul.ts`, `dispatch_index.ts` | Pick the fastest kernel variant for the operands' layouts and run it (see below) |
 | Lazy graph | `graph.ts` | `SourceNode`, `KernelNode`, `ViewNode`; deferred execution and buffer reuse |
 | Kernels | `kernel.ts`, `kernels.ts`, `kernels_opgen.ts`, `kernels_artisanal.ts` | `KernelSpec` registry; WGSL and JavaScript emission |
 | Op definitions | `op_spec.ts`, `op_table.ts`, `opgen.ts`, `expr.ts` | Declarative op table and the expression language behind it |
@@ -35,6 +36,25 @@ Everything lives flat in `src/`. Data flows through these layers, top to bottom:
 | Basics | `shape.ts`, `dtype.ts` | Shapes, strides, broadcasting, dtypes |
 
 "opgen" means generated from the op table. "artisanal" means hand-written. Use the op table whenever an op fits it; go artisanal only when it does not.
+
+## Dispatch
+
+Dispatch has one job: **given an op and its operands, select the fastest specialized kernel for their shapes and strides, and run it.** Ops and autograd functions say *what* to compute; dispatch decides *how*. It is being introduced in #47; until each family migrates, some selection still lives in older call sites. Move it into dispatch when you touch it.
+
+- **Only dispatch chooses kernels.** Ops, autograd functions and generated code never build kernel names, assemble kernel params, or call `runKernel` for built-in kernels. `Tensor.runKernel` itself stays: it is the public, composable primitive for running any kernel, and dispatch is built on it.
+- **Exactly four files, one per kernel family.** Do not add a fifth without the maintainer's agreement.
+
+  | File | Family | Covers |
+  | --- | --- | --- |
+  | `dispatch_elementwise.ts` | Each output element depends only on the same (broadcast) index of each operand | unary, binary and ternary ops (`where`, `clamp`, `lerp`), scalar forms, in-place, gradients, copy, `contiguous`, cast, fill, random fills, dropout, fused optimizer steps |
+  | `dispatch_reduce.ts` | Combines or orders values along one or more dimensions | `sum`, `mean`, `max`, `argmax`, `var`, `norm`, `logsumexp`, reduce-to-shape for broadcast gradients, softmax, layer/batch/group norm, `cumsum`, sort, `topk` |
+  | `dispatch_matmul.ts` | Contractions and sliding windows | `mm`, `bmm`, `mv`, `dot`, `linear`, `addmm`, convolution (grouped, depthwise, transposed), pooling, `unfold`, attention |
+  | `dispatch_index.ts` | Output index maps to a computed input index | `gather`, `scatter`, `index_select`, `embedding`, `cat`, `stack`, `pad`, `flip`, `roll`, `repeat`, interpolation |
+
+- **Few entry points, op name as data.** Each file exposes a handful of functions parameterized by the op name (for example, one binary forward and one binary gradient entry point serve every binary op). A new op adds no dispatch function. A new dispatch function is justified only by a new specialization rule.
+- **Selection is data-driven and testable.** Variant names come from one naming function shared by `opgen.ts` and dispatch; never derive or parse kernel names with `slice` or suffix stripping. Layout analysis (broadcasting plus merging dimensions that are contiguous across *all* operands) lives in `shape.ts` and is shared by every family.
+- **No semantics.** Dispatch holds no op math, no autograd, and no shape validation beyond what selection needs. Those belong to the op table, artisanal kernels, and autograd functions.
+- **Cheap on the host.** Dispatch runs on every op call. Keep it allocation-light, and never read back from the GPU to decide.
 
 ## Code generation
 
@@ -89,7 +109,7 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 
 - **Every op must work on any strided input up to rank 8.** Reject higher ranks with a clear error; do not add ranks above 8.
 - **Performance wins.** The baseline below is a starting point, not a ceiling. Add specialized kernels (per-rank, broadcast-only, transposed, vectorized, fused) whenever they are faster or make the code clearer. More kernels is fine.
-- Baseline pattern for elementwise op-table kernels, picking the cheapest variant that fits at call time:
+- Baseline pattern for elementwise op-table kernels, with dispatch picking the cheapest variant that fits at call time:
   1. **contiguous**: every operand has the output's shape and natural strides. Flat index, only `size` is passed, no index math;
   2. **strided**, up to rank 8: output shape plus per-operand strides. Broadcast dimensions are stride `0`.
 - Before choosing a variant, merge adjacent dimensions that are contiguous with each other in every operand, as PyTorch's TensorIterator does. Merging often reduces a strided call to rank 1 or 2, or to the contiguous variant.
@@ -186,10 +206,11 @@ For hand-written tests of artisanal ops, take expected values from PyTorch rathe
 
 **An op that does not fit the table:**
 
-1. Add a `KernelSpec` to `kernels_artisanal.ts`.
-2. Add an `AutoFunction` to `functions_artisanal.ts`.
-3. Add the public function to `ops_artisanal.ts`, with the `shouldCreateGradient` branch.
-4. Add the `Tensor` method in the hand-written part of `tensor.ts`.
-5. Add tests with PyTorch-derived expectations.
+1. Add a `KernelSpec` (and any specialized variants) to `kernels_artisanal.ts`.
+2. Add its selection rule to the matching `dispatch_*.ts` family, reusing an existing entry point where one fits.
+3. Add an `AutoFunction` to `functions_artisanal.ts` that calls dispatch.
+4. Add the public function to `ops_artisanal.ts`, with the `shouldCreateGradient` branch.
+5. Add the `Tensor` method in the hand-written part of `tensor.ts`.
+6. Add tests with PyTorch-derived expectations.
 
 **A layer:** extend `Module` in the appropriate `nn_*.ts`, hold weights as `Parameter` properties and child modules as properties (both are discovered by enumerating instance properties), use `registerBuffer` for non-trainable state, and export it from `nn.ts`.
