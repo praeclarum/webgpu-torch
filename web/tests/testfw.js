@@ -7,7 +7,18 @@ class Expect {
     constructor(value, truth) { this.value = value; this.truth = truth; }
     get toBeText() { return this.truth(true) ? "to be" : "to not be"; }
     toBe(expected) { if (this.truth(!Object.is(this.value, expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} «${expected}»`); } }
-    toBeCloseTo(expected, precision) { const expDiff = Math.pow(10, -(precision||2))/2; if (this.truth(Math.abs(this.value - expected) >= expDiff)) { throw new Error(`Expected «${this.value}» ${this.toBeText} close to «${expected}» (diff: < ${expDiff.toFixed((precision||2)+1)})`); } }
+    toBeCloseTo(expected, precision = 2) {
+        if (typeof this.value !== "number" || typeof expected !== "number") {
+            throw new Error("toBeCloseTo requires number values");
+        }
+        const expDiff = Math.pow(10, -precision) / 2;
+        const pass = (this.value === Infinity && expected === Infinity) ||
+            (this.value === -Infinity && expected === -Infinity) ||
+            Math.abs(this.value - expected) < expDiff;
+        if (this.truth(!pass)) {
+            throw new Error(`Expected «${this.value}» ${this.toBeText} close to «${expected}» (tolerance: ${expDiff})`);
+        }
+    }
     toBeGreaterThan(expected) { if (this.truth(!(this.value > expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} greater than «${expected}»`); } }
     toBeGreaterThanOrEqual(expected) { if (this.truth(!(this.value >= expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} greater than or equal to «${expected}»`); } }
     toBeInstanceOf(expected) { if (this.truth(!(this.value instanceof expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} instance of «${expected}»`); } }
@@ -18,16 +29,41 @@ class Expect {
     toEqual(expected) { if (this.truth(!eq(this.value, expected))) { throw new Error(`Expected «${JSON.stringify(this.value)}» to equal «${JSON.stringify(expected)}»`); } }
     toHaveLength(expected) { if (this.truth(this.value.length !== expected)) { throw new Error(`Expected «${this.value}» to have length «${expected}»`); } }
     toThrow(expected) {
-        try { this.value(); } catch (e) {
-            if (this.truth(true))
-                return;
-        } if (this.truth(true))
-            throw new Error(`Expected ${this.value} to throw`);
+        if (typeof this.value !== "function") {
+            throw new Error("toThrow requires a function");
+        }
+        if (expected !== undefined && typeof expected !== "function" && typeof expected !== "string" &&
+            (expected === null || typeof expected !== "object")) {
+            throw new Error("toThrow expects a string, regular expression, class, or error");
+        }
+        let thrown = false;
+        let error;
+        try { this.value(); } catch (e) { thrown = true; error = e; }
+        let pass = thrown;
+        const message = error != null && typeof error.message === "string" ? error.message : String(error);
+        if (expected !== undefined && thrown) {
+            if (typeof expected === "function") pass = error instanceof expected;
+            else if (typeof expected === "string") pass = message.includes(expected);
+            else if (typeof expected.test === "function") pass = expected.test(message);
+            else if (typeof expected.asymmetricMatch === "function") pass = expected.asymmetricMatch(error);
+            else pass = message === expected.message && errorMessageAndCause(error) === errorMessageAndCause(expected);
+        }
+        if (this.truth(!pass)) {
+            throw new Error(`Expected function ${this.toBeText} throwing${expected === undefined ? "" : ` ${expected}`}; received ${thrown ? message : "no error"}`);
+        }
     }
     get not() { return new Expect(this.value, t => !this.truth(t)); };
 }
 
 function expect(value) { return new Expect(value, t => t); }
+
+function errorMessageAndCause(error) {
+    if (error != null && error.cause instanceof Error) {
+        const cause = errorMessageAndCause(error.cause);
+        return `{ message: ${error.message}, cause: ${error.cause.cause instanceof Error ? cause : `{ message: ${cause} }`}}`;
+    }
+    return error == null ? undefined : error.message;
+}
 
 function eq(a, b) {
     if (a === b) return true;
@@ -93,6 +129,7 @@ async function runTestsAsync($testDiv) {
     const [setSucceeded, setFailed, setStatusText] = makeStatus($testDiv);
     const $failureBody = makeTable('Failures', $testDiv);
     const $successBody = makeTable('Success', $testDiv);
+    let numFailure = 0;
     // Run the tests
     for (let t of testreg) {
         let error = undefined;
@@ -105,14 +142,16 @@ async function runTestsAsync($testDiv) {
             appendTestResult($successBody, t);
             setSucceeded();
         } catch (e) {
-            error = e;
+            error = e instanceof Error ? e : new Error(String(e));
             console.error(e);
             appendTestResult($failureBody, t, error);
             setFailed();
+            numFailure++;
         }
         await new Promise(resolve => setTimeout(resolve, 1));
     }
     setStatusText('Done');
+    if (numFailure > 0) throw new Error(`${numFailure} browser test(s) failed`);
 }
 
 function appendTestResult($testTableBody, t, error) {

@@ -1,61 +1,63 @@
 import { KernelSpec } from "./kernel";
 
-export const kernels: { [name: string]: KernelSpec } = {
-    conv2d: {
-        name: "conv2d",
+/**
+ * 2D convolution over NCHW input and OIHW weight.
+ *
+ * One invocation computes one output element. `x` and `y` index the output
+ * column and row, `z` indexes `batch * outputChannels + outputChannel`.
+ * Input, weight and bias are read through their tensor strides, so views
+ * (transposed, permuted, sliced, broadcast) are read in place.
+ * Convolution stride and padding are separate from tensor memory strides.
+ * Padding only needs the top/left amount; positions outside the input
+ * (including any extra bottom/right padding) contribute zero.
+ * The output is freshly allocated and contiguous.
+ */
+function conv2dKernelSpec(withBias: boolean): KernelSpec {
+    const u32Params = [
+        "batchSize",
+        "inputChannels",
+        "outputChannels",
+        "inputHeight",
+        "inputWidth",
+        "kernelHeight",
+        "kernelWidth",
+        "outputHeight",
+        "outputWidth",
+        "strideY",
+        "strideX",
+        "paddingY",
+        "paddingX",
+        "inputStrideBatch",
+        "inputStrideChannel",
+        "inputStrideY",
+        "inputStrideX",
+        "weightStrideOutputChannel",
+        "weightStrideInputChannel",
+        "weightStrideY",
+        "weightStrideX",
+    ];
+    if (withBias) {
+        u32Params.push("biasStride");
+    }
+    const inputs = [
+        { name: "input", shaderType: "array<f32>" as const },
+        { name: "weight", shaderType: "array<f32>" as const },
+    ];
+    if (withBias) {
+        inputs.push({ name: "bias", shaderType: "array<f32>" as const });
+    }
+    const init = withBias
+        ? "bias[outputChannel * parameters.biasStride]"
+        : "0.0";
+    return {
+        name: withBias ? "conv2d_bias" : "conv2d",
         config: [
             {
                 name: "dtype",
             },
         ],
-        parameters: [
-            {
-                name: "batchSize",
-                shaderType: "u32",
-            },
-            {
-                name: "inputChannels",
-                shaderType: "u32",
-            },
-            {
-                name: "outputChannels",
-                shaderType: "u32",
-            },
-            {
-                name: "inputHeight",
-                shaderType: "u32",
-            },
-            {
-                name: "inputWidth",
-                shaderType: "u32",
-            },
-            {
-                name: "kernelHeight",
-                shaderType: "u32",
-            },
-            {
-                name: "kernelWidth",
-                shaderType: "u32",
-            },
-            {
-                name: "outputHeight",
-                shaderType: "u32",
-            },
-            {
-                name: "outputWidth",
-                shaderType: "u32",
-            },
-        ],
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-            {
-                name: "weight",
-                shaderType: "array<f32>",
-            },
-        ],
+        parameters: u32Params.map((name) => ({ name, shaderType: "u32" })),
+        inputs,
         outputs: [
             {
                 name: "output",
@@ -63,47 +65,55 @@ export const kernels: { [name: string]: KernelSpec } = {
                 size: "batchSize * outputChannels * outputHeight * outputWidth",
             },
         ],
-        workgroupSize: [4, 4, 1],
-        workgroupCount: ["outputWidth/4", "outputHeight/4", 1],
+        workgroupSize: [8, 8, 1],
+        workgroupCount: [
+            "outputWidth/8",
+            "outputHeight/8",
+            "batchSize * outputChannels",
+        ],
         shader: `
-    if (global_id.x >= parameters.outputWidth || global_id.y >= parameters.outputHeight) {
+    let outputX = global_id.x;
+    let outputY = global_id.y;
+    if (outputX >= parameters.outputWidth || outputY >= parameters.outputHeight || global_id.z >= parameters.batchSize * parameters.outputChannels) {
         return;
     }
-    // input shape = [B, C, H, W]
-    for (var batch = 0u; batch < parameters.batchSize; batch++) {
-        for (var outputChannel = 0u; outputChannel < parameters.outputChannels; outputChannel++) {
-            var result = 0.0;
-            // Do the convolution
-            for (var inputChannel = 0u; inputChannel < parameters.inputChannels; inputChannel++) {
-                for (var kernelY = 0u; kernelY < parameters.kernelHeight; kernelY++) {
-                    for (var kernelX = 0u; kernelX < parameters.kernelWidth; kernelX++) {
-                        var inputY = global_id.y + kernelY;
-                        var inputX = global_id.x + kernelX;
-                        var inputIndex =
-                            batch * parameters.inputChannels * parameters.inputHeight * parameters.inputWidth +
-                            inputChannel * parameters.inputHeight * parameters.inputWidth +
-                            inputY * parameters.inputWidth +
-                            inputX;
-                        var kernelIndex =
-                            outputChannel * parameters.inputChannels * parameters.kernelHeight * parameters.kernelWidth +
-                            inputChannel * parameters.kernelHeight * parameters.kernelWidth +
-                            kernelY * parameters.kernelWidth +
-                            kernelX;
-                        result = result + input[inputIndex] * weight[kernelIndex];
-                    }
-                }
+    let batch = u32(global_id.z / parameters.outputChannels);
+    let outputChannel = global_id.z % parameters.outputChannels;
+    let inputY0 = i32(outputY * parameters.strideY) - i32(parameters.paddingY);
+    let inputX0 = i32(outputX * parameters.strideX) - i32(parameters.paddingX);
+    let inputHeight = i32(parameters.inputHeight);
+    let inputWidth = i32(parameters.inputWidth);
+    var result = ${init};
+    for (var inputChannel = 0u; inputChannel < parameters.inputChannels; inputChannel++) {
+        let inputChannelBase = batch * parameters.inputStrideBatch + inputChannel * parameters.inputStrideChannel;
+        let weightChannelBase = outputChannel * parameters.weightStrideOutputChannel + inputChannel * parameters.weightStrideInputChannel;
+        for (var kernelY = 0u; kernelY < parameters.kernelHeight; kernelY++) {
+            let inputY = inputY0 + i32(kernelY);
+            if (inputY < 0 || inputY >= inputHeight) {
+                continue;
             }
-            // Output
-            let outputIndex = 
-                batch * parameters.outputChannels * parameters.outputHeight * parameters.outputWidth +
-                outputChannel * parameters.outputHeight * parameters.outputWidth +
-                global_id.y * parameters.outputWidth +
-                global_id.x;
-            output[outputIndex] = result;
+            let inputRowBase = inputChannelBase + u32(inputY) * parameters.inputStrideY;
+            let weightRowBase = weightChannelBase + kernelY * parameters.weightStrideY;
+            for (var kernelX = 0u; kernelX < parameters.kernelWidth; kernelX++) {
+                let inputX = inputX0 + i32(kernelX);
+                if (inputX < 0 || inputX >= inputWidth) {
+                    continue;
+                }
+                result = result +
+                    input[inputRowBase + u32(inputX) * parameters.inputStrideX] *
+                    weight[weightRowBase + kernelX * parameters.weightStrideX];
+            }
         }
     }
-`
-    },
+    let outputIndex = ((batch * parameters.outputChannels + outputChannel) * parameters.outputHeight + outputY) * parameters.outputWidth + outputX;
+    output[outputIndex] = result;
+`,
+    };
+}
+
+export const kernels: { [name: string]: KernelSpec } = {
+    conv2d: conv2dKernelSpec(false),
+    conv2d_bias: conv2dKernelSpec(true),
     dot: {
         name: "dot",
         config: [

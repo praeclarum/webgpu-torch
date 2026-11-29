@@ -182,6 +182,7 @@ test("expand rejects invalid shapes and preserves no-grad view behavior", () => 
     expect(y.requiresGrad).toBe(true);
     expect(y.gradFunc).toBeNull();
 });
+import * as torch from "./index";
 
 test("auto function forward fails", () => {
     expect(() => AutoFunction.forward([])).toThrow();
@@ -191,6 +192,20 @@ test("auto function setupContext fails", () => {
 });
 test("auto function backward fails", () => {
     expect(() => AutoFunction.backward(new GradientContext([]), zeros(3))).toThrow();
+});
+
+test("README autograd example", async () => {
+    const a = torch.tensor({data: [[1, 2, 3], [4, 5, 6]], requiresGrad: true});
+    const b = torch.tensor({data: [[7, 8, 9], [10, 11, 12]], requiresGrad: true});
+    const c = a.add(b);
+
+    expect(() => c.backward()).toThrow();
+    c.sum().backward();
+
+    const expected = [[1, 1, 1], [1, 1, 1]];
+    expect(await a.grad?.toArrayAsync()).toEqual(expected);
+    expect(await b.grad?.toArrayAsync()).toEqual(expected);
+    expect(await c.grad?.toArrayAsync()).toEqual(expected);
 });
 
 test("linear backwards", async () => {

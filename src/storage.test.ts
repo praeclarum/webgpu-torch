@@ -7,6 +7,12 @@ test("array readback honors innermost view strides", () => {
     expect(flatDataToArray(data, [2], [1])).toEqual([1, 2]);
 });
 
+test("flat data conversion rejects out-of-bounds logical elements", () => {
+    const data = new Float32Array([1, 2, 3]);
+    expect(() => flatDataToArray(data, [4], [1])).toThrow();
+    expect(() => flatDataToArray(data, [2], [3])).toThrow();
+});
+
 test("buffer heap retains buffer", () => {
     const a = new ArrayBuffer(128);
     const heap = new BufferHeap(a, 128, 0);

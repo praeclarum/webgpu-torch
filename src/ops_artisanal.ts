@@ -49,17 +49,22 @@ export function clone(
  *
  * #### Forward
  * ```
- * output[y, x] = sum(Ky, sum(Kx, input[y + ky, x + kx] * weight[ky, kx])) + bias
+ * output[b, o, y, x] = bias[o] + sum(c, ky, kx,
+ *     input[b, c, y * sH + ky - padH, x * sW + kx - padW] * weight[o, c, ky, kx])
  * ```
+ * Input positions outside the image (padding) contribute zero.
+ * Input, weight and bias may be non-contiguous views; they are read in place.
  *
  * @param input input tensor of shape [B, inChannels, iH, iW]
  * @param weight filters of shape [outChannels, inChannels, kH, kW]
  * @param bias optional bias tensor of shape [outChannels]
  * @param stride the stride of the convolving kernel. Can be a single number or a tuple (sH, sW). Default: 1
- * @param padding implicit padding on both sides of the kernel. Can be a single number or a tuple (padH, padW). Default: 0
+ * @param padding implicit zero padding on both sides of the input. Can be a single number or a tuple (padH, padW). Default: 0
  *     `padding="valid"` is the same as no padding. `padding="same"` pads the input so the output has the shape as the input.
- *     However, this mode can only be used when `stride` is 1.
- * @returns
+ *     However, this mode can only be used when `stride` is 1. As in PyTorch, when the total padding is odd
+ *     the extra row/column is added at the bottom/right.
+ * @returns output tensor of shape [B, outChannels, oH, oW] where
+ *     `oH = floor((iH + 2 * padH - kH) / sH) + 1` and likewise for `oW`.
  */
 export function conv2d(
     input: Tensor,
@@ -68,45 +73,139 @@ export function conv2d(
     stride?: number | [number, number],
     padding?: number | [number, number] | "valid" | "same"
 ): Tensor {
-    if (shouldCreateGradient(input, weight)) {
+    if (shouldCreateGradient(input, weight, bias)) {
         throw new Error("conv2d gradient not supported yet");
+    }
+    if (input.shape.length !== 4 || weight.shape.length !== 4) {
+        throw new Error(
+            `Expected image tensor, got ${input.shape} and kernel ${weight.shape}`
+        );
+    }
+    if (input.shape[1] !== weight.shape[1]) {
+        throw new Error(
+            `Expected number of chennels in input image to match number of channels in kernel, got ${input.shape} and ${weight.shape}`
+        );
+    }
+    const outputChannels = weight.shape[0];
+    if (bias !== undefined) {
+        if (bias.shape.length !== 1 || bias.shape[0] !== outputChannels) {
+            throw new Error(
+                `Expected conv2d bias of shape [${outputChannels}], got [${bias.shape}]`
+            );
+        }
+    }
+    const [strideY, strideX] = conv2dPair(stride ?? 1, "stride");
+    if (strideY < 1 || strideX < 1) {
+        throw new Error(
+            `conv2d stride must be positive, got [${strideY}, ${strideX}]`
+        );
+    }
+    const inputHeight = input.shape[2];
+    const inputWidth = input.shape[3];
+    const kernelHeight = weight.shape[2];
+    const kernelWidth = weight.shape[3];
+    let paddingY: number;
+    let paddingX: number;
+    if (padding === "same") {
+        if (strideY !== 1 || strideX !== 1) {
+            throw new Error(
+                `conv2d padding="same" requires stride 1, got [${strideY}, ${strideX}]`
+            );
+        }
+        // Extra padding for even kernels goes at the bottom/right, which the
+        // kernel's bounds checks handle without an explicit parameter.
+        paddingY = Math.floor((kernelHeight - 1) / 2);
+        paddingX = Math.floor((kernelWidth - 1) / 2);
+    } else if (padding === "valid" || padding === undefined) {
+        paddingY = 0;
+        paddingX = 0;
+    } else if (typeof padding === "string") {
+        throw new Error(
+            `conv2d padding must be a number, a pair, "valid" or "same", got "${padding}"`
+        );
     } else {
-        if (input.shape.length !== 4 || weight.shape.length !== 4) {
+        [paddingY, paddingX] = conv2dPair(padding, "padding");
+        if (paddingY < 0 || paddingX < 0) {
             throw new Error(
-                `Expected image tensor, got ${input.shape} and kernel ${weight.shape}`
+                `conv2d padding must be non-negative, got [${paddingY}, ${paddingX}]`
             );
         }
-        if (input.shape[1] !== weight.shape[1]) {
-            throw new Error(
-                `Expected number of chennels in input image to match number of channels in kernel, got ${input.shape} and ${weight.shape}`
-            );
-        }
-        const params = {
-            batchSize: input.shape[0],
-            inputChannels: input.shape[1],
-            outputChannels: weight.shape[0],
-            inputHeight: input.shape[2],
-            inputWidth: input.shape[3],
-            kernelHeight: weight.shape[2],
-            kernelWidth: weight.shape[3],
-            outputHeight: input.shape[2] - weight.shape[2] + 1,
-            outputWidth: input.shape[3] - weight.shape[3] + 1,
-        };
+    }
+    const outputHeight = padding === "same"
+        ? inputHeight
+        : Math.floor((inputHeight + 2 * paddingY - kernelHeight) / strideY) + 1;
+    const outputWidth = padding === "same"
+        ? inputWidth
+        : Math.floor((inputWidth + 2 * paddingX - kernelWidth) / strideX) + 1;
+    if (outputHeight < 1 || outputWidth < 1) {
+        throw new Error(
+            `conv2d kernel [${kernelHeight}, ${kernelWidth}] is larger than padded input [${inputHeight + 2 * paddingY}, ${inputWidth + 2 * paddingX}]`
+        );
+    }
+    const params: KernelParamsInput = {
+        batchSize: input.shape[0],
+        inputChannels: input.shape[1],
+        outputChannels,
+        inputHeight,
+        inputWidth,
+        kernelHeight,
+        kernelWidth,
+        outputHeight,
+        outputWidth,
+        strideY,
+        strideX,
+        paddingY,
+        paddingX,
+        inputStrideBatch: input.strides[0],
+        inputStrideChannel: input.strides[1],
+        inputStrideY: input.strides[2],
+        inputStrideX: input.strides[3],
+        weightStrideOutputChannel: weight.strides[0],
+        weightStrideInputChannel: weight.strides[1],
+        weightStrideY: weight.strides[2],
+        weightStrideX: weight.strides[3],
+    };
+    const outputShape = [
+        input.shape[0],
+        outputChannels,
+        outputHeight,
+        outputWidth,
+    ];
+    if (bias !== undefined) {
+        params.biasStride = bias.strides[0];
         return input.runKernel(
-            "conv2d",
+            "conv2d_bias",
             { dtype: input.dtype },
             params,
-            [
-                [
-                    params.batchSize,
-                    params.outputChannels,
-                    params.outputHeight,
-                    params.outputWidth,
-                ],
-            ],
-            weight
+            [outputShape],
+            weight,
+            bias
         )[0];
     }
+    return input.runKernel(
+        "conv2d",
+        { dtype: input.dtype },
+        params,
+        [outputShape],
+        weight
+    )[0];
+}
+
+function conv2dPair(
+    value: number | [number, number],
+    name: string
+): [number, number] {
+    const pair: number[] = typeof value === "number" ? [value, value] : value;
+    if (
+        pair.length !== 2 ||
+        !Number.isInteger(pair[0]) ||
+        !Number.isInteger(pair[1])
+    ) {
+        throw new Error(
+            `conv2d ${name} must be an integer or a pair of integers, got ${value}`
+        );
+    }
+    return [pair[0], pair[1]];
 }
 
 function collapseView(a: Tensor, start: number, end: number): Tensor {

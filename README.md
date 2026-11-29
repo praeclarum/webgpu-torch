@@ -71,10 +71,11 @@ const b = torch.tensor({data: [[7, 8, 9], [10, 11, 12]], requiresGrad: true});
 // Add them
 const c = a.add(b);
 
-// Differentiate them
-c.backward();
+// Sum to a scalar and differentiate
+c.sum().backward();
 ```
 
+`backward()` requires a scalar output unless an explicit upstream gradient is supplied.
 After this code executes, there will be gradient tensor values in `a.grad`, `b.grad`, and `c.grad`.
 
 
