@@ -19,7 +19,7 @@ import {
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
-import { GatherFunction, LinearFunction } from "./functions_artisanal";
+import { GatherFunction, LinearFunction, transposeBackward } from "./functions_artisanal";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
@@ -481,14 +481,7 @@ function reshapeViewHelper(
 
     // Special-cases reshaping zero dim tensors
     if (a.ndim === 0) {
-        let _a = a;
-        for (let length of shape) {
-            if (length !== 1) {
-                throw new Error("Expected length to be 1.");
-            }
-            _a = squeeze(_a, -1);
-        }
-        return _a;
+        return a.withShape(shape, defaultStrides(shape));
     }
 
     // Special-cases reshaping to zero dim tensors
@@ -613,16 +606,9 @@ export function t(input: Tensor): Tensor {
     if (input.shape.length !== 2) {
         throw new Error(`Expected 2D tensor, got ${input.shape}`);
     }
-    if (shouldCreateGradient(input)) {
-        throw new Error("t gradient not supported yet");
-        // return TransposeFunction.apply(input, 0, 1);
-    } else {
-        let newShape = input.shape.slice();
-        newShape.reverse();
-        let newStrides = input.strides.slice();
-        newStrides.reverse();
-        return input.withShape(newShape, newStrides);
-    }
+    const newShape = input.shape.slice().reverse();
+    const newStrides = input.strides.slice().reverse();
+    return input.withShape(newShape, newStrides, transposeBackward);
 }
 
 export function tensor(spec: TensorSpec): Tensor;
@@ -669,7 +655,7 @@ export function unsqueeze(input: Tensor, dim?: number): Tensor {
         if (outputDim === unsqueezeOutputDim) {
             outputShape.push(1);
             if (outputDim === 0) {
-                outputStrides.push(input.strides[0] * input.shape[0]);
+                outputStrides.push(inputRank === 0 ? 1 : input.strides[0] * input.shape[0]);
             } else {
                 outputStrides.push(outputStrides[outputDim - 1]);
             }

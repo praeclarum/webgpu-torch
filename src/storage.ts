@@ -289,7 +289,7 @@ export function flatDataToArray(data: ATypedArray, shape: Shape, strides: Stride
         return [data[0]];
     }
     if (rank == 1 && strides[0] == 1) {
-        return Array.from(data);
+        return Array.from(data.subarray(0, shape[0]));
     }
 
     const index: number[] = [];
@@ -301,6 +301,12 @@ export function flatDataToArray(data: ATypedArray, shape: Shape, strides: Stride
         if (dim == shape.length - 1) {
             const offset = calculateOffset(index);
             const length = shape[dim];
+            if (strides[dim] !== 1) {
+                if (length > 0 && offset + (length - 1) * strides[dim] >= data.length) {
+                    throw new Error(`Failed to read strided array for index [${index}] (tensor shape [${shape}] and strides [${strides}])`);
+                }
+                return Array.from({ length }, (_, i) => data[offset + i * strides[dim]]);
+            }
             const subarray = data.subarray(offset, offset + length);
             if (subarray.length !== length) {
                 throw new Error(`Failed to get sub array for index [${index}] (tensor shape [${shape}] and strides [${strides}]) at offset ${offset} with length ${length} from buffer of length ${data.length}`);

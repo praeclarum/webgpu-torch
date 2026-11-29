@@ -10,13 +10,14 @@ import {
     newStorageFromATypedArray,
     newTypedArrayFromArray,
 } from "./storage";
-import { type GradientFunction, type GradientContext, isGradEnabled } from "./autograd";
+import { type GradientFunction, GradientContext, isGradEnabled, shouldCreateGradient, noGrad } from "./autograd";
 import { shaderTypeToDtype, type KernelConfigInput, type KernelParamsInput } from "./kernel";
 import * as ops from "./ops_opgen";
 import * as aops from "./ops_artisanal";
 import { TensorBase } from "./tensor_base";
 import { GraphNode, SourceNode, ComputedNode, GraphNodeOutputRef, GraphNodeOutputSpec, KernelNode, ViewNode } from "./graph";
 import { getSeed } from "./random";
+import { viewBackward, expandBackward, addGradients } from "./functions_artisanal";
 
 export type MemoryFormat = "contiguousFormat" | "preserveFormat";
 
@@ -220,29 +221,24 @@ export class Tensor extends TensorBase {
         return this;
     }
 
-    withShape(shape: Shape, strides: Strides): Tensor {
+    withShape(shape: Shape, strides: Strides, backward: GradientFunction = viewBackward): Tensor {
+        if (shape.length > 8) {
+            throw new Error("Tensor views support at most 8 dimensions");
+        }
         if (shapeSize(shape) != shapeSize(this.shape)) {
             throw new Error(
                 `Cannot reshape tensor of size ${this.shape} to ${shape}`
             );
         }
-        const lazy = true;
-        if (lazy) {
-            const node = new ViewNode(this.node, shape, strides);
-            const output = new Tensor(node.getOutputRef(0));
-            output.requiresGrad = this.requiresGrad;
-            return output;
+        const node = new ViewNode(this.node, shape, strides);
+        const output = new Tensor(node.getOutputRef(0));
+        output.requiresGrad = this.requiresGrad;
+        if (shouldCreateGradient(this)) {
+            const ctx = new GradientContext([this]);
+            ctx.inputShape = this.shape.slice();
+            output.setGradientFunction(ctx, backward);
         }
-        else {
-            return new Tensor({
-                data: this.storage,
-                dtype: this.dtype,
-                device: this.device,
-                requiresGrad: this.requiresGrad,
-                shape,
-                strides,
-            });
-        }
+        return output;
     }
 
     runKernelInplace(
@@ -368,6 +364,10 @@ export class Tensor extends TensorBase {
     }
 
     backward(gradient?: Tensor): void {
+        noGrad(() => this.backwardImpl(gradient));
+    }
+
+    private backwardImpl(gradient?: Tensor): void {
         if (!this.requiresGrad) {
             throw new Error(`Cannot call backward on a tensor that does not require gradients`);
         }
@@ -383,7 +383,7 @@ export class Tensor extends TensorBase {
             grad = ones(1, this.dtype, this.device);
         }
         if (this.grad) {
-            this.grad.add_(grad).eager();
+            this.grad = addGradients(this.grad, grad).eager();
         } else {
             this.grad = grad.eager();
         }
@@ -399,7 +399,7 @@ export class Tensor extends TensorBase {
             }
             const grad = grads[i];
             if (grad) {
-                input.backward(grad);
+                input.backwardImpl(grad);
             } else {
                 throw new Error(
                     `Gradient function did not return a gradient for input #${i} (out of ${inputs.length}). ${grads.length} gradients were returned.`
@@ -409,27 +409,35 @@ export class Tensor extends TensorBase {
     }
 
     expand(shape: Shape): Tensor {
+        if (shape.length < this.ndim || shape.length > 8) {
+            throw new Error("Expand requires at least the input rank and at most 8 dimensions");
+        }
         const newShape = shape.slice();
         const newStrides = Array(newShape.length).fill(0);
-        // Update newStrides based on the current strides
-        // so that the expansion happens
-        // in the correct direction
-        let j = newShape.length - 1;
-        let thisShape = this.shape;
-        let thisStrides = this.strides;
-        for (let i = thisShape.length - 1; i >= 0; i--) {
-            if (thisShape[i] === 1) {
-                newStrides[j] = 0;
-            } else {
-                newStrides[j] = thisStrides[i];
-                j--;
+        const leadingDims = newShape.length - this.ndim;
+        for (let dim = 0; dim < newShape.length; dim++) {
+            const inputDim = dim - leadingDims;
+            const inputSize = inputDim < 0 ? 1 : this.shape[inputDim];
+            if (newShape[dim] === -1 && inputDim >= 0) {
+                newShape[dim] = inputSize;
             }
-            if (newShape[j] === -1) {
-                newShape[j] = thisShape[i];
+            if (!Number.isSafeInteger(newShape[dim]) || newShape[dim] < 0 ||
+                (inputSize !== 1 && newShape[dim] !== inputSize)) {
+                throw new Error(`Cannot expand tensor of shape ${this.shape} to ${shape}`);
+            }
+            if (inputDim >= 0 && newShape[dim] === inputSize) {
+                newStrides[dim] = this.strides[inputDim];
             }
         }
-        // console.log("EXPAND", this.shape, this.strides, shape, newShape, newStrides);
-        return this.withShape(newShape, newStrides);
+        const node = new ViewNode(this.node, newShape, newStrides);
+        const output = new Tensor(node.getOutputRef(0));
+        output.requiresGrad = this.requiresGrad;
+        if (shouldCreateGradient(this)) {
+            const ctx = new GradientContext([this]);
+            ctx.inputShape = this.shape.slice();
+            output.setGradientFunction(ctx, expandBackward);
+        }
+        return output;
     }
     flatten(startDim: number = 0, endDim: number = -1): Tensor {
         return aops.flatten(this, startDim, endDim);
