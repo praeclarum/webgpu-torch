@@ -85,23 +85,23 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 - `_strided` takes per-dimension strides for input, other and output as parameters and is used when an operand is not contiguous. Broadcast dimensions are expressed as stride `0`.
 - `_dim` reduces along one dimension; `dim` and `maxdim` are config values baked into the shader.
 
-### Rank limit and elementwise stride tiers
+### Rank limit and stride variants
 
-- Maximum tensor rank is 8. Reject higher ranks with a clear error; do not add ranks above 8.
-- Elementwise op-table kernels come in two tiers. The cheapest tier that fits is selected at call time:
+- **Every op must work on any strided input up to rank 8.** Reject higher ranks with a clear error; do not add ranks above 8.
+- **Performance wins.** The baseline below is a starting point, not a ceiling. Add specialized kernels (per-rank, broadcast-only, transposed, vectorized, fused) whenever they are faster or make the code clearer. More kernels is fine.
+- Baseline pattern for elementwise op-table kernels, picking the cheapest variant that fits at call time:
   1. **contiguous**: every operand has the output's shape and natural strides. Flat index, only `size` is passed, no index math;
-  2. **strided**, rank ≤ 8: output shape plus per-operand strides. Broadcast dimensions are stride `0`.
-- Before choosing a tier, merge adjacent dimensions that are contiguous with each other in every operand, as PyTorch's TensorIterator does. Merging often reduces a strided call to rank 1 or 2, or to the contiguous tier.
-- Tiers differ only in generated index math and parameter count. Op semantics (`forward`/`backward` in the op table) must not depend on the tier.
-- Generate the strided tier from a dimension count in `opgen.ts`; never hand-unroll or hardcode a rank. Unused leading dimensions are padded (shape `1`, stride `0` for inputs).
-- Tier selection belongs in the generated call sites (`scripts/codegen.ts`), keyed on rank and contiguity, not in individual ops.
+  2. **strided**, up to rank 8: output shape plus per-operand strides. Broadcast dimensions are stride `0`.
+- Before choosing a variant, merge adjacent dimensions that are contiguous with each other in every operand, as PyTorch's TensorIterator does. Merging often reduces a strided call to rank 1 or 2, or to the contiguous variant.
+- Variants differ only in index math and parameters. Op semantics (`forward`/`backward` in the op table) must not depend on the variant.
+- Generate variants from a dimension count in code (`opgen.ts` or a kernel-building loop), not by hand-unrolling each rank.
 
 ### Advanced kernels
 
-The two tiers apply only to elementwise kernels. Reductions over a dimension, matmul, convolution, pooling, normalization, attention, gather and scatter define their own parameters from what the op means, such as batch, channels, spatial sizes, kernel size, stride, padding and dilation.
+The baseline above is for elementwise kernels. Reductions over a dimension, matmul, convolution, pooling, normalization, attention, gather and scatter define their own parameters from what the op means, such as batch, channels, spatial sizes, kernel size, stride, padding and dilation.
 
 - **Never require contiguous input.** Take a stride for every dimension of every operand, and read views (transposed, sliced, permuted, broadcast) in place without a copy.
-- Specialize where it pays off, never by restricting inputs: tile for shared memory, vectorize loads, and bake layout facts known at dispatch (for example "innermost stride is 1") into `config` so the compiler drops dead index math.
+- Specialize freely where it pays off, but never by restricting inputs; a general strided path must still exist: tile for shared memory, vectorize loads, and bake layout facts known at dispatch (for example "innermost stride is 1") into `config` so the compiler drops dead index math.
 - Design for the hard cases, not just the textbook one: depthwise and grouped convolution, 1×1 and strided convolution, batched and transposed matmul, and reductions over a non-innermost dimension. Many of these are bound by memory bandwidth, so access patterns matter more than arithmetic.
 - Back performance claims with benchmarks on a real GPU (`web/benchmarks/`).
 
