@@ -93,11 +93,13 @@ function writePythonTests() {
             args.push("other");
             params.push("scalar");
         }
-        // if (hasAlpha) {
-        //     params.push("alpha");
-        // }
+        if (hasAlpha) {
+            params.push("alpha=None");
+        }
         const paramsS = params.join(", ");
         const argsS = args.join(", ");
+        const alphaArg = hasAlpha ? `, **({} if alpha is None else {"alpha": alpha})` : "";
+        const resultInputs = hasAlpha ? `[${args}] + ([] if alpha is None else [alpha])` : `[${args}]`;
         w.writeLine(`def test_${kernelName}_value(${paramsS}):`);
         w.indent();
         w.writeLine(`grads = []`);
@@ -116,8 +118,8 @@ function writePythonTests() {
             }
             else {
                 if (isBinary) {
-                    w.writeLine(`other = torch.tensor(other, dtype=torch.float32)`);
-                    w.writeLine(`output.${kernelName}(other)`);
+                    w.writeLine(`other = ${hasAlpha ? "other[0] if scalar else " : ""}torch.tensor(other, dtype=torch.float32)`);
+                    w.writeLine(`output.${kernelName}(other${alphaArg})`);
                 }
                 else {
                     w.writeLine(`output.${kernelName}()`);
@@ -130,7 +132,7 @@ function writePythonTests() {
                 w.writeLine(`other = other[0] if scalar else torch.tensor(other, dtype=torch.float32, requires_grad=True)`);
             }
             const functionName = opSpec.torchName ?? `torch.${kernelName}`;
-            w.writeLine(`output = ${functionName}(${argsS})`);
+            w.writeLine(`output = ${functionName}(${argsS}${alphaArg})`);
             if (opSpec.backward) {
                 w.writeLine(`try:`);
                 w.indent();
@@ -149,7 +151,7 @@ function writePythonTests() {
                 w.dedent();
             }
         }
-        w.writeLine(`add_results("${opName}", "${kernelName}", [${args}], [output], grads, gradError)`);
+        w.writeLine(`add_results("${opName}", "${kernelName}", ${resultInputs}, [output], grads, gradError)`);
         w.dedent();
         w.writeLine(`def test_${kernelName}():`);
         w.indent();
@@ -165,6 +167,13 @@ function writePythonTests() {
                     let scalar = (i === 0) && (kernelName !== "atan2" && kernelName !== "hypot" && kernelName !== "ldexp" && kernelName !== "logaddexp" && kernelName !== "logaddexp2");
                     w.writeLine(`test_${kernelName}_value([${v1}], [${v2}], ${scalar?'True':'False'})`);
                     i++;
+                }
+            }
+            if (hasAlpha) {
+                for (const alpha of ["None", "0.0", "2.0", "-3.0"]) {
+                    for (const scalar of ["False", "True"]) {
+                        w.writeLine(`test_${kernelName}_value([1.0], [3.0], ${scalar}, ${alpha})`);
+                    }
                 }
             }
         }

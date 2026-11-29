@@ -85,7 +85,7 @@ export class AddFunction extends AutoFunction {
             const params = {
                 size: shapeSize(input.shape),
                 other: other,
-                alpha: alpha || 1.0,
+                alpha: alpha ?? 1.0,
             };
             return input.runKernel("add_scalar", {"dtype":"float32"}, params, [input.shape])[0];
         } else {
@@ -110,7 +110,7 @@ export class AddFunction extends AutoFunction {
                     otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
                     outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
                     size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return input.runKernel("add_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
             } else {
@@ -119,7 +119,7 @@ export class AddFunction extends AutoFunction {
                 }
                 const params = {
                     size: shapeSize(input.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return input.runKernel("add", {"dtype":"float32"}, params, [input.shape], other)[0];
             }
@@ -140,13 +140,13 @@ export class AddFunction extends AutoFunction {
             const params = {
                 size: shapeSize(input.shape),
                 other: other,
-                alpha: ctx.alpha || 1.0,
+                alpha: ctx.alpha ?? 1.0,
             };
             return input.runKernel("add_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
-                alpha: ctx.alpha || 1.0,
+                alpha: ctx.alpha ?? 1.0,
             };
             return input.runKernel("add_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
         }
@@ -1515,7 +1515,7 @@ export class SubFunction extends AutoFunction {
             const params = {
                 size: shapeSize(input.shape),
                 other: other,
-                alpha: alpha || 1.0,
+                alpha: alpha ?? 1.0,
             };
             return input.runKernel("sub_scalar", {"dtype":"float32"}, params, [input.shape])[0];
         } else {
@@ -1540,7 +1540,7 @@ export class SubFunction extends AutoFunction {
                     otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
                     outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
                     size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return input.runKernel("sub_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
             } else {
@@ -1549,7 +1549,7 @@ export class SubFunction extends AutoFunction {
                 }
                 const params = {
                     size: shapeSize(input.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return input.runKernel("sub", {"dtype":"float32"}, params, [input.shape], other)[0];
             }
@@ -1570,13 +1570,13 @@ export class SubFunction extends AutoFunction {
             const params = {
                 size: shapeSize(input.shape),
                 other: other,
-                alpha: ctx.alpha || 1.0,
+                alpha: ctx.alpha ?? 1.0,
             };
             return input.runKernel("sub_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
-                alpha: ctx.alpha || 1.0,
+                alpha: ctx.alpha ?? 1.0,
             };
             return input.runKernel("sub_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
         }

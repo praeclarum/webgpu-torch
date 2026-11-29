@@ -29,7 +29,7 @@ export const registry: AnOpSpec[] = [
         type: "binary",
         alpha: true,
         forward: "output = input + other * alpha",
-        backward: "inputGrad = outputGrad; otherGrad = outputGrad",
+        backward: "inputGrad = outputGrad; otherGrad = outputGrad * alpha",
     },
     // addcdiv: trinary
     // addcmul: trinary
@@ -340,7 +340,7 @@ export const registry: AnOpSpec[] = [
         type: "binary",
         alpha: true,
         forward: "output = input - other * alpha",
-        backward: "inputGrad = outputGrad; otherGrad = -outputGrad",
+        backward: "inputGrad = outputGrad; otherGrad = -outputGrad * alpha",
     },
     {
         name: "tan",
