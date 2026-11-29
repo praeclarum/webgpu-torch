@@ -28,6 +28,7 @@
             await tests.initWebGPUAsync();
             await runTestsAsync(document.getElementById("tests"));
         }
+        // Browser automation must await this promise and exit nonzero if it rejects.
         window.testRunPromise = run();
     </script>
 </body>
