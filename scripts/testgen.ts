@@ -282,7 +282,7 @@ function writeTypeScriptTestCode() {
         }).join("");
         for (const kernelName of replaced) delete kernelTests[kernelName];
     }
-    code += Object.values(kernelTests).join("");
+    code = code.trimEnd() + "\n" + Object.values(kernelTests).join("");
     writeFile(typeScriptTestsPath, code.trimEnd());
 }
 writeTypeScriptTestCode();
