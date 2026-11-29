@@ -2,34 +2,48 @@ export type Dtype = "int8" | "uint8" | "float16" | "int32" | "uint32" | "float32
 
 export type ATypedArray = Int8Array | Uint8Array | Float16Array | Int32Array | Uint32Array | Float32Array;
 
+// Float16Array is missing from older runtimes (Node < 24, Chrome < 135,
+// Safari < 18.2), so never reference the global directly at load time.
+const Float16ArrayCtor: typeof Float16Array | undefined = (
+    globalThis as { Float16Array?: typeof Float16Array }
+).Float16Array;
+
+export function isFloat16Array(value: unknown): value is Float16Array {
+    return Float16ArrayCtor !== undefined && value instanceof Float16ArrayCtor;
+}
+
 const dtypeArrayCtors = {
     "int8": Int8Array,
     "uint8": Uint8Array,
-    "float16": Float16Array,
+    "float16": Float16ArrayCtor,
     "int32": Int32Array,
     "uint32": Uint32Array,
     "float32": Float32Array,
 };
 
-export function newTypedArrayForDtype(length: number, dtype: Dtype) {
+function getTypedArrayCtor(dtype: Dtype) {
     if (dtype === "int64") {
         throw new Error("int64 not supported");
     }
     const ctor = dtypeArrayCtors[dtype];
     if (ctor === undefined) {
+        if (dtype === "float16") {
+            throw new Error(
+                "float16 requires Float16Array, which this JavaScript runtime does not provide"
+            );
+        }
         throw new Error(`Invalid dtype \"${dtype}\"`);
     }
+    return ctor;
+}
+
+export function newTypedArrayForDtype(length: number, dtype: Dtype) {
+    const ctor = getTypedArrayCtor(dtype);
     return new ctor(length);
 }
 
 export function dtypedBufferToTypedArray(dtype: Dtype, buffer: ArrayBuffer, byteOffset?: number, byteLength?: number): ATypedArray {
-    if (dtype === "int64") {
-        throw new Error("int64 not supported");
-    }
-    const ctor = dtypeArrayCtors[dtype];
-    if (ctor === undefined) {
-        throw new Error(`Invalid dtype \"${dtype}\"`);
-    }
+    const ctor = getTypedArrayCtor(dtype);
     if (byteOffset === undefined) {
         byteOffset = 0;
     }
@@ -80,7 +94,7 @@ export function getDtype(dtype?: Dtype | ATypedArray | null, defaultType?: Dtype
         return "int8";
     } else if (dtype instanceof Uint8Array) {
         return "uint8";
-    } else if (dtype instanceof Float16Array) {
+    } else if (isFloat16Array(dtype)) {
         return "float16";
     } else if (dtype instanceof Int32Array) {
         return "int32";
