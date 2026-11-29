@@ -295,7 +295,8 @@ export function flatDataToArray(data: ATypedArray, shape: Shape, strides: Stride
             const offset = calculateOffset(index);
             const length = shape[dim];
             const stride = strides[dim];
-            if (length > 0 && (offset < 0 || offset >= data.length || offset + (length - 1) * stride < 0 || offset + (length - 1) * stride >= data.length)) {
+            const lastOffset = offset + (length - 1) * stride;
+            if (length > 0 && (offset < 0 || offset >= data.length || lastOffset < 0 || lastOffset >= data.length)) {
                 throw new Error(`Failed to get sub array for index [${index}] (tensor shape [${shape}] and strides [${strides}]) at offset ${offset} with length ${length} from buffer of length ${data.length}`);
             }
             if (stride === 1) {

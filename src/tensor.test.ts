@@ -98,6 +98,8 @@ test("tensor readback respects logical shape", async () => {
     expect(await new Tensor({ data, shape: [2], strides: [1] }).toArrayAsync()).toEqual([1, 2]);
     expect(await new Tensor({ data, shape: [0], strides: [1] }).toArrayAsync()).toEqual([]);
     expect(await new Tensor({ data, shape: [2, 0, 3], strides: [3, 3, 1] }).toArrayAsync()).toEqual([[], []]);
+    expect(await new Tensor({ data, shape: [2, 2, 0], strides: [4, 2, 1] }).toArrayAsync()).toEqual([[[], []], [[], []]]);
+    expect(await tensor([]).toArrayAsync()).toEqual([]);
     expect(await tensor(7).toArrayAsync()).toEqual(7);
     expect(await tensor([1, 2, 3]).toArrayAsync()).toEqual([1, 2, 3]);
 });
