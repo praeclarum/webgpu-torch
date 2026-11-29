@@ -17,6 +17,7 @@ export * from "./ops.test";
 export * from "./ops_matmul.test";
 export * from "./ops_reductions.test";
 export * from "./optim.test";
+export * from "./param_buffer_cache.test";
 export * from "./shape.test";
 export * from "./storage.test";
 export * from "./tensor.test";
