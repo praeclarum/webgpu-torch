@@ -80,8 +80,19 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 
 - Trailing `_` means in-place, as in PyTorch.
 - `_scalar` takes `other` as an `f32` parameter instead of a buffer.
-- `_strided` takes per-dimension strides for input, other and output (up to 4 dims) and is used when a broadcast operand is not contiguous. Broadcast dimensions are expressed as stride `0`.
+- `_strided` takes per-dimension strides for input, other and output as parameters and is used when an operand is not contiguous. Broadcast dimensions are expressed as stride `0`.
 - `_dim` reduces along one dimension; `dim` and `maxdim` are config values baked into the shader.
+
+### Rank limit and stride tiers
+
+- Maximum tensor rank is 8. Reject higher ranks with a clear error; do not add ranks above 8.
+- Stride handling is tiered so the common case pays nothing. Kernels are generated per tier and the cheapest tier that fits is selected at call time:
+  1. contiguous (natural strides): flat index, no stride math;
+  2. strided, rank ≤ 4;
+  3. strided, rank ≤ 8.
+- Tiers differ only in generated index math and parameter count. Op semantics (`forward`/`backward` in the op table) must not depend on the tier.
+- Generate the tiers from a dimension count in `opgen.ts`; never hand-unroll or hardcode `4`. Unused leading dimensions are padded (shape `1`, stride `0` for inputs).
+- Tier selection belongs in the generated call sites (`scripts/codegen.ts`), keyed on rank and contiguity, not in individual ops.
 
 ## Kernels
 
