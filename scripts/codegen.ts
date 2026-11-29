@@ -243,6 +243,7 @@ function writeFunctionsCode(): void {
     GradientFunctionOutput,
 } from "./autograd";
 import type { Tensor } from "./tensor";
+import { runElementwiseGradientKernel } from "./ops_high";
 import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } from "./shape";`);
     for (const [opSpec, kernelSpec] of opKernelSpecs) {
         const isInplace = kernelSpec.name.endsWith("_");
@@ -459,18 +460,18 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             w.writeLine(`if (typeof other === "number") {`);
             w.indent();
             writeParams("input", true, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_scalar_grad", ${configS}, params, [input.shape], outputGrad);`);
+            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_scalar_grad", ${configS}, params, [input.shape], outputGrad);`);
             w.dedent();
             w.writeLine(`} else {`);
             w.indent();
             writeParams("input", false, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_grad", ${configS}, params, [input.shape, other.shape], other, outputGrad);`);
+            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_grad", ${configS}, params, [input.shape, other.shape], outputGrad, other);`);
             w.dedent();
             w.writeLine(`}`);
         }
         else {
             writeParams("input", false, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_grad", ${configS}, params, [input.shape], outputGrad);`);
+            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_grad", ${configS}, params, [input.shape], outputGrad);`);
         }
         w.dedent();
         w.writeLine(`}`);
@@ -692,4 +693,3 @@ import { Module } from "./nn_module";`);
     writeFile(path, code);
 }
 writeNNModulesCode();
-

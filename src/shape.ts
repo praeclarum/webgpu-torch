@@ -13,6 +13,40 @@ export interface StridedShape {
     strides: Strides;
 }
 
+export function computeViewStrides(input: StridedShape, shape: Shape): Strides | null {
+    if (shapeSize(input.shape) !== shapeSize(shape)) {
+        return null;
+    }
+    if (shapeSize(input.shape) === 0 || input.shape.length === 0) {
+        return defaultStrides(shape);
+    }
+    const strides = Array(shape.length).fill(0);
+    let viewDim = shape.length - 1;
+    let chunkStride = input.strides[input.shape.length - 1];
+    let chunkSize = 1;
+    let viewSize = 1;
+    for (let dim = input.shape.length - 1; dim >= 0; dim--) {
+        chunkSize *= input.shape[dim];
+        if (dim === 0 || (input.shape[dim - 1] !== 1 &&
+            input.strides[dim - 1] !== chunkSize * chunkStride)) {
+            while (viewDim >= 0 && (viewSize < chunkSize || shape[viewDim] === 1)) {
+                strides[viewDim] = viewSize * chunkStride;
+                viewSize *= shape[viewDim];
+                viewDim--;
+            }
+            if (viewSize !== chunkSize) {
+                return null;
+            }
+            if (dim > 0) {
+                chunkStride = input.strides[dim - 1];
+                chunkSize = 1;
+                viewSize = 1;
+            }
+        }
+    }
+    return viewDim === -1 ? strides : null;
+}
+
 export function getShape(shapeish: Shapeish): Shape {
     if (typeof shapeish === "number") {
         return [shapeish];

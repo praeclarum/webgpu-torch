@@ -11,3 +11,8 @@ import { kernels as kernels_artisanal } from "./kernels_artisanal";
 for (const name in kernels_artisanal) {
     registry[name] = kernels_artisanal[name];
 }
+
+import { kernels as kernels_views } from "./kernels_views";
+for (const name in kernels_views) {
+    registry[name] = kernels_views[name];
+}

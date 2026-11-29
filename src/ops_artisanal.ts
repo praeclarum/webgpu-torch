@@ -16,10 +16,11 @@ import {
     validateIdx,
     validateDimLength,
     canonicalizeDim,
+    computeViewStrides,
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
-import { GatherFunction, LinearFunction } from "./functions_artisanal";
+import { GatherFunction, LinearFunction, transposeBackward } from "./functions_artisanal";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
@@ -469,30 +470,6 @@ value and is ambiguous`
     return shape;
 }
 
-function splitDim(a: Tensor, dim: number, outerLength: number): Tensor {
-    validateIdx(a.ndim, dim);
-    validateDimLength(outerLength);
-    const innerLength = Math.floor(a.shape[dim] / outerLength);
-    if (a.shape[dim] % outerLength !== 0) {
-        throw new Error(
-            `Attempting to split dimension of length ${a.shape[dim]}, but out length of ${outerLength} divides it with a remainder!`
-        );
-    }
-    const newShape: Shape = [];
-    const newStrides: Strides = [];
-    for (let idx = 0; idx < a.ndim; idx++) {
-        if (idx === dim) {
-            newShape.push(outerLength);
-            newShape.push(innerLength);
-            newStrides.push(a.strides[idx] * innerLength);
-            newStrides.push(a.strides[idx]);
-        } else {
-            newShape.push(a.shape[idx]);
-            newStrides.push(a.strides[idx]);
-        }
-    }
-    return a.withShape(newShape, newStrides);
-}
 function validateCollapseArgs(a: Tensor, start: number, end: number): void {
     const ndim = Math.max(1, a.ndim);
     validateIdx(ndim, start);
@@ -567,94 +544,17 @@ function reshapeViewHelper(
     allowCopy: boolean = false
 ): Tensor {
     const shape = inferSize(shapeInput, a.numel());
-
-    // Short-circuits if shape is the same
-    if (shapesAreEqual(a.shape, shape)) {
-        return a.withShape(a.shape, a.strides);
+    const strides = shapesAreEqual(a.shape, shape)
+        ? a.strides : computeViewStrides(a, shape);
+    if (strides !== null) {
+        return a.withShape(shape, strides);
     }
-
-    // Special-cases tensors with no elements
-    if (a.numel() === 0) {
-        return a.withShape(shape, defaultStrides(shape));
+    if (allowCopy) {
+        return primitiveReshape(a, shape);
     }
-
-    // Special-cases reshaping zero dim tensors
-    if (a.ndim === 0) {
-        let _a = a;
-        for (let length of shape) {
-            if (length !== 1) {
-                throw new Error("Expected length to be 1.");
-            }
-            _a = squeeze(_a, -1);
-        }
-        return _a;
-    }
-
-    // Special-cases reshaping to zero dim tensors
-    if (shape.length === 0) {
-        let _a = a;
-        for (let length of a.shape) {
-            if (length !== 1) {
-                throw new Error("Expected length to be 1.");
-            }
-            _a = squeeze(_a, -1);
-        }
-        return _a;
-    }
-
-    // Handles general case: a 1+D tensor reshaped into a distinct 1+D shape
-    let idx = 0;
-    let a_ = a;
-    for (let length of shape) {
-        // Handles tail unsqueezes
-        if (idx >= a_.ndim) {
-            if (length !== 1) {
-                throw new Error("Expected length to be 1.");
-            }
-            let lastDim = a_.ndim - 1;
-            a_ = splitDim(a_, lastDim, a_.shape[lastDim]);
-            idx++;
-            continue;
-        }
-
-        // Skips dimensions that are already the correct length
-        if (length === a_.shape[idx]) {
-            idx++;
-            continue;
-        }
-        // Gathers enough original dimensions such that this new dimension can be created
-        // Note that this accumulation will terminate because we've verified a and the shape
-        // specify the same number of elements above
-        let accum = a_.shape[idx];
-        let end = idx;
-        while (accum % length !== 0) {
-            end++;
-            accum *= a_.shape[end];
-        }
-        if (end !== idx) {
-            let newShapeStrides = collapseViewHelper(a_, idx, end);
-            if (newShapeStrides === null) {
-                if (allowCopy) {
-                    return primitiveReshape(a, shape);
-                }
-                throw new Error(
-                    `Cannot view a tensor with shape ${a.shape} and strides ${a.strides} as a tensor with shape ${shape}!`
-                );
-            }
-            a_ = flatten(a_, idx, end);
-        }
-        if (accum !== length) {
-            a_ = splitDim(a_, idx, length);
-        }
-        idx++;
-    }
-    while (idx < a_.ndim) {
-        if (a_.shape[idx] !== 1) {
-            throw new Error("Expected shape at index " + idx + " to be 1.");
-        }
-        a_ = squeeze(a_, idx);
-    }
-    return a_;
+    throw new Error(
+        `Cannot view a tensor with shape ${a.shape} and strides ${a.strides} as a tensor with shape ${shape}!`
+    );
 }
 
 export function reshape(input: Tensor, shape: number[]): Tensor {
@@ -712,16 +612,9 @@ export function t(input: Tensor): Tensor {
     if (input.shape.length !== 2) {
         throw new Error(`Expected 2D tensor, got ${input.shape}`);
     }
-    if (shouldCreateGradient(input)) {
-        throw new Error("t gradient not supported yet");
-        // return TransposeFunction.apply(input, 0, 1);
-    } else {
-        let newShape = input.shape.slice();
-        newShape.reverse();
-        let newStrides = input.strides.slice();
-        newStrides.reverse();
-        return input.withShape(newShape, newStrides);
-    }
+    const newShape = input.shape.slice().reverse();
+    const newStrides = input.strides.slice().reverse();
+    return input.withShape(newShape, newStrides, transposeBackward);
 }
 
 export function tensor(spec: TensorSpec): Tensor;
@@ -768,7 +661,7 @@ export function unsqueeze(input: Tensor, dim?: number): Tensor {
         if (outputDim === unsqueezeOutputDim) {
             outputShape.push(1);
             if (outputDim === 0) {
-                outputStrides.push(input.strides[0] * input.shape[0]);
+                outputStrides.push(inputRank === 0 ? 1 : input.strides[0] * input.shape[0]);
             } else {
                 outputStrides.push(outputStrides[outputDim - 1]);
             }

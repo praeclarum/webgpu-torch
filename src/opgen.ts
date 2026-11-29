@@ -56,6 +56,10 @@ function getBinaryKernelSpecs(op: BinaryOpSpec): KernelSpec[] {
     if (op.backward) {
         specs.push(getBinaryGradKernelSpec(op, op.backward, false));
         specs.push(getBinaryGradKernelSpec(op, op.backward, true));
+        for (let rank = 1; rank <= 8; rank++) {
+            specs.push(getBinaryGradKernelSpec(op, op.backward, false, rank));
+            specs.push(getBinaryGradKernelSpec(op, op.backward, true, rank));
+        }
     }
     return specs;
 }
@@ -64,6 +68,9 @@ function getUnaryKernelSpecs(op: UnaryOpSpec): KernelSpec[] {
     const specs = [getUnaryKernelSpec(op), getUnaryInplaceKernelSpec(op)];
     if (op.backward) {
         specs.push(getUnaryGradKernelSpec(op, op.backward));
+        for (let rank = 1; rank <= 8; rank++) {
+            specs.push(getUnaryGradKernelSpec(op, op.backward, rank));
+        }
     }
     return specs;
 }
@@ -469,10 +476,29 @@ function getBinaryKernelSpec(
     };
 }
 
+function outputGradientIndexCode(parameters: KernelParamSpec[], rank: number): string {
+    if (rank === 0) {
+        return "";
+    }
+    let code = "var outputGradRemaining = global_id.x; var outputGradIndex = 0u;";
+    for (let dim = rank - 1; dim >= 0; dim--) {
+        parameters.push(
+            { name: `outputGradShape${dim}`, shaderType: "u32" },
+            { name: `outputGradStride${dim}`, shaderType: "u32" }
+        );
+        code += `
+        let outputGradCoordinate${dim} = outputGradRemaining % parameters.outputGradShape${dim};
+        outputGradRemaining = u32(outputGradRemaining / parameters.outputGradShape${dim});
+        outputGradIndex = outputGradIndex + outputGradCoordinate${dim} * parameters.outputGradStride${dim};`;
+    }
+    return code;
+}
+
 function getBinaryGradKernelSpec(
     op: BinaryOpSpec,
     backward: ExprCode,
-    isOtherScalar: boolean
+    isOtherScalar: boolean,
+    outputGradRank: number = 0
 ): KernelSpec {
     const parameters: KernelParamSpec[] = [
         {
@@ -484,7 +510,7 @@ function getBinaryGradKernelSpec(
         input: "input[global_id.x]",
         inputGrad: "inputGrad[global_id.x]",
         output: "output[global_id.x]",
-        outputGrad: "outputGrad[global_id.x]",
+        outputGrad: outputGradRank === 0 ? "outputGrad[global_id.x]" : "outputGrad[outputGradIndex]",
         other: "other[global_id.x]",
         otherGrad: "otherGrad[global_id.x]",
     };
@@ -503,6 +529,7 @@ function getBinaryGradKernelSpec(
         });
         subs["alpha"] = "parameters.alpha";
     }
+    const indexCode = outputGradientIndexCode(parameters, outputGradRank);
     const ast = parseCode(backward);
     const shaderAst = substituteIdentifiers(ast, subs);
     const shaderSnippet = exprNodeToWebGLShader(shaderAst);
@@ -510,6 +537,7 @@ function getBinaryGradKernelSpec(
         if (global_id.x >= parameters.size) {
             return;
         }
+        ${indexCode}
         ${isOtherScalar? "var otherGrad = 0.0;" : ""}
         ${shaderSnippet};`;
     const inputs: KernelInputSpec[] = [
@@ -541,7 +569,8 @@ function getBinaryGradKernelSpec(
         });
     }
     return {
-        name: op.name + (isOtherScalar ? "_scalar" : "") + "_grad",
+        name: op.name + (isOtherScalar ? "_scalar" : "") +
+            (outputGradRank === 0 ? "" : `_strided${outputGradRank}`) + "_grad",
         config: [
             {
                 name: "dtype",
@@ -667,7 +696,8 @@ function getUnaryInplaceKernelSpec(op: UnaryOpSpec): KernelSpec {
 
 function getUnaryGradKernelSpec(
     op: UnaryOpSpec,
-    backward: ExprCode
+    backward: ExprCode,
+    outputGradRank: number = 0
 ): KernelSpec {
     const parameters: KernelParamSpec[] = [
         {
@@ -679,7 +709,7 @@ function getUnaryGradKernelSpec(
         input: "input[global_id.x]",
         inputGrad: "inputGrad[global_id.x]",
         output: "output[global_id.x]",
-        outputGrad: "outputGrad[global_id.x]",
+        outputGrad: outputGradRank === 0 ? "outputGrad[global_id.x]" : "outputGrad[outputGradIndex]",
     };
     if (op.alpha !== undefined && op.alpha) {
         parameters.push({
@@ -688,6 +718,7 @@ function getUnaryGradKernelSpec(
         });
         subs["alpha"] = "parameters.alpha";
     }
+    const indexCode = outputGradientIndexCode(parameters, outputGradRank);
     const ast = parseCode(backward);
     const shaderAst = substituteIdentifiers(ast, subs);
     const shaderSnippet = exprNodeToWebGLShader(shaderAst);
@@ -695,9 +726,10 @@ function getUnaryGradKernelSpec(
         if (global_id.x >= parameters.size) {
             return;
         }
+        ${indexCode}
         ${shaderSnippet};`;
     return {
-        name: op.name + "_grad",
+        name: op.name + (outputGradRank === 0 ? "" : `_strided${outputGradRank}`) + "_grad",
         config: [
             {
                 name: "dtype",

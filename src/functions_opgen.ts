@@ -5,6 +5,7 @@ import {
     GradientFunctionOutput,
 } from "./autograd";
 import type { Tensor } from "./tensor";
+import { runElementwiseGradientKernel } from "./ops_high";
 import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } from "./shape";
 export class AbsFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
@@ -27,7 +28,7 @@ export class AbsFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("abs_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "abs_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class AcosFunction extends AutoFunction {
@@ -51,7 +52,7 @@ export class AcosFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("acos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "acos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class AcoshFunction extends AutoFunction {
@@ -75,7 +76,7 @@ export class AcoshFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("acosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "acosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class AddFunction extends AutoFunction {
@@ -142,13 +143,13 @@ export class AddFunction extends AutoFunction {
                 other: other,
                 alpha: ctx.alpha || 1.0,
             };
-            return input.runKernel("add_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "add_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
                 alpha: ctx.alpha || 1.0,
             };
-            return input.runKernel("add_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "add_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -173,7 +174,7 @@ export class AsinFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("asin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "asin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class AsinhFunction extends AutoFunction {
@@ -197,7 +198,7 @@ export class AsinhFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("asinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "asinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class AtanFunction extends AutoFunction {
@@ -221,7 +222,7 @@ export class AtanFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("atan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "atan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Atan2Function extends AutoFunction {
@@ -283,12 +284,12 @@ export class Atan2Function extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("atan2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "atan2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("atan2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "atan2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -313,7 +314,7 @@ export class CeilFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("ceil_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "ceil_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class CopysignFunction extends AutoFunction {
@@ -375,12 +376,12 @@ export class CopysignFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("copysign_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "copysign_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("copysign_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "copysign_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -405,7 +406,7 @@ export class CosFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("cos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "cos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class CoshFunction extends AutoFunction {
@@ -429,7 +430,7 @@ export class CoshFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("cosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "cosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Deg2radFunction extends AutoFunction {
@@ -453,7 +454,7 @@ export class Deg2radFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("deg2rad_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "deg2rad_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class DivFunction extends AutoFunction {
@@ -515,12 +516,12 @@ export class DivFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("div_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "div_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("div_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "div_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -545,7 +546,7 @@ export class ExpFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("exp_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "exp_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Exp2Function extends AutoFunction {
@@ -569,7 +570,7 @@ export class Exp2Function extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("exp2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "exp2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Expm1Function extends AutoFunction {
@@ -593,7 +594,7 @@ export class Expm1Function extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("expm1_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "expm1_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class FloorFunction extends AutoFunction {
@@ -617,7 +618,7 @@ export class FloorFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("floor_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "floor_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class FracFunction extends AutoFunction {
@@ -641,7 +642,7 @@ export class FracFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("frac_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "frac_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class HypotFunction extends AutoFunction {
@@ -703,12 +704,12 @@ export class HypotFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("hypot_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "hypot_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("hypot_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "hypot_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -771,12 +772,12 @@ export class LdexpFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("ldexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "ldexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("ldexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "ldexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -801,7 +802,7 @@ export class LogFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("log_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "log_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Log10Function extends AutoFunction {
@@ -825,7 +826,7 @@ export class Log10Function extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("log10_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "log10_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Log1pFunction extends AutoFunction {
@@ -849,7 +850,7 @@ export class Log1pFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("log1p_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "log1p_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class Log2Function extends AutoFunction {
@@ -873,7 +874,7 @@ export class Log2Function extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("log2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "log2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class LogaddexpFunction extends AutoFunction {
@@ -935,12 +936,12 @@ export class LogaddexpFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("logaddexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "logaddexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("logaddexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "logaddexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -1003,12 +1004,12 @@ export class Logaddexp2Function extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("logaddexp2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "logaddexp2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("logaddexp2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "logaddexp2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -1071,12 +1072,12 @@ export class MulFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("mul_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "mul_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("mul_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "mul_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -1101,7 +1102,7 @@ export class NegFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("neg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "neg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class PositiveFunction extends AutoFunction {
@@ -1125,7 +1126,7 @@ export class PositiveFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("positive_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "positive_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class PowFunction extends AutoFunction {
@@ -1187,12 +1188,12 @@ export class PowFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("pow_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "pow_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("pow_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "pow_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -1217,7 +1218,7 @@ export class Rad2degFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("rad2deg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "rad2deg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class ReciprocalFunction extends AutoFunction {
@@ -1241,7 +1242,7 @@ export class ReciprocalFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("reciprocal_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "reciprocal_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class ReluFunction extends AutoFunction {
@@ -1265,7 +1266,7 @@ export class ReluFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("relu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "relu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class RoundFunction extends AutoFunction {
@@ -1289,7 +1290,7 @@ export class RoundFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("round_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "round_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class RsqrtFunction extends AutoFunction {
@@ -1313,7 +1314,7 @@ export class RsqrtFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("rsqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "rsqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SigmoidFunction extends AutoFunction {
@@ -1337,7 +1338,7 @@ export class SigmoidFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sigmoid_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sigmoid_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SignFunction extends AutoFunction {
@@ -1361,7 +1362,7 @@ export class SignFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sign_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sign_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SiluFunction extends AutoFunction {
@@ -1385,7 +1386,7 @@ export class SiluFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("silu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "silu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SinFunction extends AutoFunction {
@@ -1409,7 +1410,7 @@ export class SinFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SincFunction extends AutoFunction {
@@ -1433,7 +1434,7 @@ export class SincFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sinc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sinc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SinhFunction extends AutoFunction {
@@ -1457,7 +1458,7 @@ export class SinhFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SqrtFunction extends AutoFunction {
@@ -1481,7 +1482,7 @@ export class SqrtFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("sqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "sqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SquareFunction extends AutoFunction {
@@ -1505,7 +1506,7 @@ export class SquareFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("square_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "square_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class SubFunction extends AutoFunction {
@@ -1572,13 +1573,13 @@ export class SubFunction extends AutoFunction {
                 other: other,
                 alpha: ctx.alpha || 1.0,
             };
-            return input.runKernel("sub_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "sub_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
                 alpha: ctx.alpha || 1.0,
             };
-            return input.runKernel("sub_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "sub_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }
@@ -1603,7 +1604,7 @@ export class TanFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("tan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "tan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class TanhFunction extends AutoFunction {
@@ -1627,7 +1628,7 @@ export class TanhFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("tanh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "tanh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class TruncFunction extends AutoFunction {
@@ -1651,7 +1652,7 @@ export class TruncFunction extends AutoFunction {
         const params = {
             size: shapeSize(input.shape),
         };
-        return input.runKernel("trunc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return runElementwiseGradientKernel(input, "trunc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
     }
 }
 export class XlogyFunction extends AutoFunction {
@@ -1713,12 +1714,12 @@ export class XlogyFunction extends AutoFunction {
                 size: shapeSize(input.shape),
                 other: other,
             };
-            return input.runKernel("xlogy_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+            return runElementwiseGradientKernel(input, "xlogy_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
         } else {
             const params = {
                 size: shapeSize(input.shape),
             };
-            return input.runKernel("xlogy_grad", {"dtype":"float32"}, params, [input.shape, other.shape], other, outputGrad);
+            return runElementwiseGradientKernel(input, "xlogy_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
         }
     }
 }

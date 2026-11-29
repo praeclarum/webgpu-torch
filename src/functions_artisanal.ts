@@ -6,8 +6,80 @@ import {
 } from "./autograd";
 import { matmul } from "./ops_artisanal";
 import { sum } from "./ops_opgen";
-import { Shape } from "./shape";
+import { Shape, shapeSize, shapesAreEqual, computeViewStrides } from "./shape";
+import { KernelParamsInput } from "./kernel";
+import { zeros } from "./factories";
 import type { Tensor } from "./tensor";
+
+function viewGradientParams(gradient: Tensor, shape: Shape): KernelParamsInput {
+    if (gradient.dtype !== "float32") {
+        throw new Error("View gradients only support float32 tensors");
+    }
+    if (shape.length > 8) {
+        throw new Error("View gradients support at most 8 dimensions");
+    }
+    const params: KernelParamsInput = { size: shapeSize(shape) };
+    for (let dim = 0; dim < shape.length; dim++) {
+        params[`shape${dim}`] = shape[dim];
+        params[`stride${dim}`] = gradient.strides[dim];
+    }
+    return params;
+}
+
+export function viewBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
+    const shape: Shape = ctx.inputShape;
+    const strides = computeViewStrides(gradient, shape);
+    if (strides !== null) {
+        return [gradient.withShape(shape, strides)];
+    }
+    // A transposed upstream gradient may not admit a storage-sharing reshape.
+    return [gradient.runKernel(
+        `view_copy_${gradient.ndim}`, {},
+        viewGradientParams(gradient, gradient.shape), [shape]
+    )[0]];
+}
+
+export function transposeBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
+    return [gradient.t()];
+}
+
+export function expandBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
+    const shape: Shape = ctx.inputShape;
+    const leadingDims = gradient.ndim - shape.length;
+    if (gradient.numel() === 0) {
+        return [zeros(shape, gradient.dtype, gradient.device)];
+    }
+    const paddedShape = Array(leadingDims).fill(1).concat(shape);
+    const params = viewGradientParams(gradient, paddedShape);
+    let reduceSize = 1;
+    for (let dim = 0; dim < gradient.ndim; dim++) {
+        const reduceShape = paddedShape[dim] === 1 ? gradient.shape[dim] : 1;
+        params[`reduceShape${dim}`] = reduceShape;
+        reduceSize *= reduceShape;
+    }
+    if (reduceSize === 1) {
+        return viewBackward(ctx, gradient);
+    }
+    params.reduceSize = reduceSize;
+    return [gradient.runKernel(`view_expand_${gradient.ndim}`, {}, params, [shape])[0]];
+}
+
+export function addGradients(input: Tensor, other: Tensor): Tensor {
+    if (input.numel() === 0) {
+        return input;
+    }
+    if (input.isContiguous && other.isContiguous && shapesAreEqual(input.shape, other.shape)) {
+        return input.add(other);
+    }
+    const params = viewGradientParams(input, input.shape);
+    if (other.dtype !== input.dtype) {
+        throw new Error("Gradient dtypes must match");
+    }
+    for (let dim = 0; dim < input.ndim; dim++) {
+        params[`otherStride${dim}`] = other.strides[dim];
+    }
+    return input.runKernel(`view_add_${input.ndim}`, {}, params, [input.shape], other)[0];
+}
 
 export class GatherFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
