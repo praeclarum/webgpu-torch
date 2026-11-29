@@ -90,8 +90,10 @@ async function runOpgenTest(kernelName: string, inputs: (TensorArrayData|number)
     let outputTensor: Tensor;
     let inputGrads: (Tensor|null)[];
     if (kernelName.endsWith("_")) {
-        const inputTensors = inputs.map(input => tensor(input));
-        const input = inputTensors[0];
+        const inputTensors = inputs.map(input =>
+            typeof input === "number" ? input : tensor(input)
+        );
+        const input = inputTensors[0] as Tensor;
         const op: Function = (input as any)[kernelName];
         op.apply(input, inputTensors.slice(1));
         outputTensor = input;
@@ -107,7 +109,7 @@ async function runOpgenTest(kernelName: string, inputs: (TensorArrayData|number)
         outputTensor = op.apply(null, inputTensors);
         if (runBackward) {
             outputTensor.backward();
-            inputGrads = inputTensors.map(input => typeof input === "number" ? null : input.grad!);
+            inputGrads = inputTensors.slice(0, expectedGrads.length).map(input => typeof input === "number" ? null : input.grad!);
         }
         else {
             inputGrads = [];

@@ -16,6 +16,16 @@ const binaryTestValues = [
     -0.5, 0.0, 0.3
 ];
 
+const selectedOps = process.argv.slice(2);
+for (const name of selectedOps) {
+    if (!opKernelSpecs.some(([opSpec]) => opSpec.name === name)) {
+        throw new Error(`Unknown op: ${name}`);
+    }
+}
+const selectedKernelSpecs = opKernelSpecs.filter(
+    ([opSpec]) => selectedOps.length === 0 || selectedOps.includes(opSpec.name)
+);
+
 const absSrcDir = fs.realpathSync(__dirname + "/../src");
 console.log("src dir:", absSrcDir);
 const pythonTestsPath = `${absSrcDir}/../scripts/testgen_tests.py`;
@@ -76,7 +86,7 @@ function writePythonTests() {
         // if (kernelName == "xlogy") return false; // Test values create too much trouble
         return true;
     }
-    for (var [opSpec, kernelSpec] of opKernelSpecs) {
+    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
         if (!shouldOutputKernelSpec(kernelSpec))
             continue;        
         const opName = opSpec.name;
@@ -93,11 +103,13 @@ function writePythonTests() {
             args.push("other");
             params.push("scalar");
         }
-        // if (hasAlpha) {
-        //     params.push("alpha");
-        // }
+        if (hasAlpha) {
+            params.push("alpha=None");
+        }
         const paramsS = params.join(", ");
         const argsS = args.join(", ");
+        const alphaArg = hasAlpha ? `, **({} if alpha is None else {"alpha": alpha})` : "";
+        const resultInputs = hasAlpha ? `[${args}] + ([] if alpha is None else [alpha])` : `[${args}]`;
         w.writeLine(`def test_${kernelName}_value(${paramsS}):`);
         w.indent();
         w.writeLine(`grads = []`);
@@ -116,8 +128,8 @@ function writePythonTests() {
             }
             else {
                 if (isBinary) {
-                    w.writeLine(`other = torch.tensor(other, dtype=torch.float32)`);
-                    w.writeLine(`output.${kernelName}(other)`);
+                    w.writeLine(`other = ${hasAlpha ? "other[0] if scalar else " : ""}torch.tensor(other, dtype=torch.float32)`);
+                    w.writeLine(`output.${kernelName}(other${alphaArg})`);
                 }
                 else {
                     w.writeLine(`output.${kernelName}()`);
@@ -130,7 +142,7 @@ function writePythonTests() {
                 w.writeLine(`other = other[0] if scalar else torch.tensor(other, dtype=torch.float32, requires_grad=True)`);
             }
             const functionName = opSpec.torchName ?? `torch.${kernelName}`;
-            w.writeLine(`output = ${functionName}(${argsS})`);
+            w.writeLine(`output = ${functionName}(${argsS}${alphaArg})`);
             if (opSpec.backward) {
                 w.writeLine(`try:`);
                 w.indent();
@@ -149,7 +161,7 @@ function writePythonTests() {
                 w.dedent();
             }
         }
-        w.writeLine(`add_results("${opName}", "${kernelName}", [${args}], [output], grads, gradError)`);
+        w.writeLine(`add_results("${opName}", "${kernelName}", ${resultInputs}, [output], grads, gradError)`);
         w.dedent();
         w.writeLine(`def test_${kernelName}():`);
         w.indent();
@@ -162,9 +174,16 @@ function writePythonTests() {
             let i = 0;
             for (const v1 of binaryTestValues) {
                 for (const v2 of binaryTestValues) {
-                    let scalar = (i === 0) && (kernelName !== "atan2" && kernelName !== "hypot" && kernelName !== "ldexp" && kernelName !== "logaddexp" && kernelName !== "logaddexp2");
+                    let scalar = !isInplace && (i === 0) && (kernelName !== "atan2" && kernelName !== "hypot" && kernelName !== "ldexp" && kernelName !== "logaddexp" && kernelName !== "logaddexp2");
                     w.writeLine(`test_${kernelName}_value([${v1}], [${v2}], ${scalar?'True':'False'})`);
                     i++;
+                }
+            }
+            if (hasAlpha) {
+                for (const alpha of ["None", "0.0", "2.0", "-3.0"]) {
+                    for (const scalar of ["False", "True"]) {
+                        w.writeLine(`test_${kernelName}_value([1.0], [3.0], ${scalar}, ${alpha})`);
+                    }
                 }
             }
         }
@@ -175,7 +194,7 @@ function writePythonTests() {
     }
     w.writeLine(`if __name__ == "__main__":`);
     w.indent();
-    for (var [opSpec, kernelSpec] of opKernelSpecs) {
+    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
         if (!shouldOutputKernelSpec(kernelSpec))
             continue;        
         const kernelName = kernelSpec.name;
@@ -204,6 +223,9 @@ function runPythonTests() {
     if (stderr.length > 0) {
         console.error(stderr);
     }
+    if (pythonResult.status !== 0) {
+        throw new Error("PyTorch test generation failed");
+    }
 }
 runPythonTests();
 
@@ -222,9 +244,10 @@ for (const [opName, kernelName, inputs, outputs, grads, gradError] of pythonTest
 }
 
 function writeTypeScriptTestCode() {
-    const w = new CodeWriter();
-    w.writeLine(`import { runOpgenTestForward as f, runOpgenTestBackward as b } from "./ops_opgen_test_support";`);
+    const header = `import { runOpgenTestForward as f, runOpgenTestBackward as b } from "./ops_opgen_test_support";\n`;
+    const kernelTests: { [name: string]: string } = {};
     for (var kernelName in resultsByKernelName) {
+        const w = new CodeWriter();
         const results = resultsByKernelName[kernelName];
         const isInPlace = kernelName.endsWith("_");
         const isStrided = kernelName.includes("_strided");
@@ -244,8 +267,23 @@ function writeTypeScriptTestCode() {
                 w.writeLine(`});`);
             }
         }
+        kernelTests[kernelName] = w.toString() + "\n";
     }
-    writeFile(typeScriptTestsPath, w.toString());
+    let code = header;
+    if (selectedOps.length > 0 && fs.existsSync(typeScriptTestsPath)) {
+        const blocks = fs.readFileSync(typeScriptTestsPath, "utf8").split(/(?=^test\()/m);
+        const replaced = new Set<string>();
+        code = blocks.map(block => {
+            const kernelName = /^test\("([^("]+)\(/.exec(block)?.[1];
+            if (!kernelName || !(kernelName in kernelTests)) return block;
+            if (replaced.has(kernelName)) return "";
+            replaced.add(kernelName);
+            return kernelTests[kernelName];
+        }).join("");
+        for (const kernelName of replaced) delete kernelTests[kernelName];
+    }
+    code = code.trimEnd() + "\n" + Object.values(kernelTests).join("");
+    writeFile(typeScriptTestsPath, code.trimEnd());
 }
 writeTypeScriptTestCode();
 

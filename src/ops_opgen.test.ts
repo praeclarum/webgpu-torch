@@ -242,6 +242,54 @@ test("add([0.30000001192092896], [0.30000001192092896])", async () => {
 test("add([0.30000001192092896], [0.30000001192092896]) gradient", async () => {
     await b("add", [[0.30000001192092896],[0.30000001192092896]], [[1],[1]], false);
 });
+test("add([1], [3])", async () => {
+    await f("add", [[1],[3]], [[4]]);
+});
+test("add([1], [3]) gradient", async () => {
+    await b("add", [[1],[3]], [[1],[1]], false);
+});
+test("add([1], 3)", async () => {
+    await f("add", [[1],3], [[4]]);
+});
+test("add([1], 3) gradient", async () => {
+    await b("add", [[1],3], [[1],0], false);
+});
+test("add([1], [3], 0)", async () => {
+    await f("add", [[1],[3],0], [[1]]);
+});
+test("add([1], [3], 0) gradient", async () => {
+    await b("add", [[1],[3],0], [[1],[0]], false);
+});
+test("add([1], 3, 0)", async () => {
+    await f("add", [[1],3,0], [[1]]);
+});
+test("add([1], 3, 0) gradient", async () => {
+    await b("add", [[1],3,0], [[1],0], false);
+});
+test("add([1], [3], 2)", async () => {
+    await f("add", [[1],[3],2], [[7]]);
+});
+test("add([1], [3], 2) gradient", async () => {
+    await b("add", [[1],[3],2], [[1],[2]], false);
+});
+test("add([1], 3, 2)", async () => {
+    await f("add", [[1],3,2], [[7]]);
+});
+test("add([1], 3, 2) gradient", async () => {
+    await b("add", [[1],3,2], [[1],0], false);
+});
+test("add([1], [3], -3)", async () => {
+    await f("add", [[1],[3],-3], [[-8]]);
+});
+test("add([1], [3], -3) gradient", async () => {
+    await b("add", [[1],[3],-3], [[1],[-3]], false);
+});
+test("add([1], 3, -3)", async () => {
+    await f("add", [[1],3,-3], [[-8]]);
+});
+test("add([1], 3, -3) gradient", async () => {
+    await b("add", [[1],3,-3], [[1],0], false);
+});
 test("add_([-0.5], [-0.5])", async () => {
     await f("add_", [[-0.5],[-0.5]], [[-1]]);
 });
@@ -268,6 +316,30 @@ test("add_([0.30000001192092896], [0])", async () => {
 });
 test("add_([0.30000001192092896], [0.30000001192092896])", async () => {
     await f("add_", [[0.30000001192092896],[0.30000001192092896]], [[0.6000000238418579]]);
+});
+test("add_([1], [3])", async () => {
+    await f("add_", [[1],[3]], [[4]]);
+});
+test("add_([1], 3)", async () => {
+    await f("add_", [[1],3], [[4]]);
+});
+test("add_([1], [3], 0)", async () => {
+    await f("add_", [[1],[3],0], [[1]]);
+});
+test("add_([1], 3, 0)", async () => {
+    await f("add_", [[1],3,0], [[1]]);
+});
+test("add_([1], [3], 2)", async () => {
+    await f("add_", [[1],[3],2], [[7]]);
+});
+test("add_([1], 3, 2)", async () => {
+    await f("add_", [[1],3,2], [[7]]);
+});
+test("add_([1], [3], -3)", async () => {
+    await f("add_", [[1],[3],-3], [[-8]]);
+});
+test("add_([1], 3, -3)", async () => {
+    await f("add_", [[1],3,-3], [[-8]]);
 });
 test("asin([-2])", async () => {
     await f("asin", [[-2]], [["NaN"]]);
@@ -2930,6 +3002,54 @@ test("sub([0.30000001192092896], [0.30000001192092896])", async () => {
 test("sub([0.30000001192092896], [0.30000001192092896]) gradient", async () => {
     await b("sub", [[0.30000001192092896],[0.30000001192092896]], [[1],[-1]], false);
 });
+test("sub([1], [3])", async () => {
+    await f("sub", [[1],[3]], [[-2]]);
+});
+test("sub([1], [3]) gradient", async () => {
+    await b("sub", [[1],[3]], [[1],[-1]], false);
+});
+test("sub([1], 3)", async () => {
+    await f("sub", [[1],3], [[-2]]);
+});
+test("sub([1], 3) gradient", async () => {
+    await b("sub", [[1],3], [[1],0], false);
+});
+test("sub([1], [3], 0)", async () => {
+    await f("sub", [[1],[3],0], [[1]]);
+});
+test("sub([1], [3], 0) gradient", async () => {
+    await b("sub", [[1],[3],0], [[1],[0]], false);
+});
+test("sub([1], 3, 0)", async () => {
+    await f("sub", [[1],3,0], [[1]]);
+});
+test("sub([1], 3, 0) gradient", async () => {
+    await b("sub", [[1],3,0], [[1],0], false);
+});
+test("sub([1], [3], 2)", async () => {
+    await f("sub", [[1],[3],2], [[-5]]);
+});
+test("sub([1], [3], 2) gradient", async () => {
+    await b("sub", [[1],[3],2], [[1],[-2]], false);
+});
+test("sub([1], 3, 2)", async () => {
+    await f("sub", [[1],3,2], [[-5]]);
+});
+test("sub([1], 3, 2) gradient", async () => {
+    await b("sub", [[1],3,2], [[1],0], false);
+});
+test("sub([1], [3], -3)", async () => {
+    await f("sub", [[1],[3],-3], [[10]]);
+});
+test("sub([1], [3], -3) gradient", async () => {
+    await b("sub", [[1],[3],-3], [[1],[3]], false);
+});
+test("sub([1], 3, -3)", async () => {
+    await f("sub", [[1],3,-3], [[10]]);
+});
+test("sub([1], 3, -3) gradient", async () => {
+    await b("sub", [[1],3,-3], [[1],0], false);
+});
 test("sub_([-0.5], [-0.5])", async () => {
     await f("sub_", [[-0.5],[-0.5]], [[0]]);
 });
@@ -2956,6 +3076,30 @@ test("sub_([0.30000001192092896], [0])", async () => {
 });
 test("sub_([0.30000001192092896], [0.30000001192092896])", async () => {
     await f("sub_", [[0.30000001192092896],[0.30000001192092896]], [[0]]);
+});
+test("sub_([1], [3])", async () => {
+    await f("sub_", [[1],[3]], [[-2]]);
+});
+test("sub_([1], 3)", async () => {
+    await f("sub_", [[1],3], [[-2]]);
+});
+test("sub_([1], [3], 0)", async () => {
+    await f("sub_", [[1],[3],0], [[1]]);
+});
+test("sub_([1], 3, 0)", async () => {
+    await f("sub_", [[1],3,0], [[1]]);
+});
+test("sub_([1], [3], 2)", async () => {
+    await f("sub_", [[1],[3],2], [[-5]]);
+});
+test("sub_([1], 3, 2)", async () => {
+    await f("sub_", [[1],3,2], [[-5]]);
+});
+test("sub_([1], [3], -3)", async () => {
+    await f("sub_", [[1],[3],-3], [[10]]);
+});
+test("sub_([1], 3, -3)", async () => {
+    await f("sub_", [[1],3,-3], [[10]]);
 });
 test("tan([-2])", async () => {
     await f("tan", [[-2]], [[2.185039758682251]]);

@@ -129,7 +129,7 @@ export function arccosh(input: Tensor): Tensor {
 *
 * Gradient:
 * ```js
-* inputGrad = outputGrad; otherGrad = outputGrad
+* inputGrad = outputGrad; otherGrad = outputGrad * alpha
 * ```
 *
 * @param input the input tensor of any shape
@@ -1046,7 +1046,7 @@ export function square(input: Tensor): Tensor {
 *
 * Gradient:
 * ```js
-* inputGrad = outputGrad; otherGrad = -outputGrad
+* inputGrad = outputGrad; otherGrad = -outputGrad * alpha
 * ```
 *
 * @param input the input tensor of any shape
@@ -1067,7 +1067,7 @@ export function sub(input: Tensor, other: number | Tensor, alpha?: number): Tens
 *
 * Gradient:
 * ```js
-* inputGrad = outputGrad; otherGrad = -outputGrad
+* inputGrad = outputGrad; otherGrad = -outputGrad * alpha
 * ```
 *
 * @param input the input tensor of any shape

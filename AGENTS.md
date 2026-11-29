@@ -176,6 +176,8 @@ Because of the second runner, test files must:
 
 After changing the op table, run `npm run build-tests` in an environment with PyTorch and commit the regenerated tests. The intermediate `scripts/testgen_tests.py` and its JSON results are gitignored.
 
+To update only selected ops without changing unrelated PyTorch expectations, run `npx ts-node ./scripts/testgen.ts add sub` (replace the op names as needed), then `npx webpack --config webpack.config.tests.js` to rebuild the browser bundle.
+
 For hand-written tests of artisanal ops, take expected values from PyTorch rather than computing them by hand.
 
 ## Adding things

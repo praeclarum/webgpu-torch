@@ -28,6 +28,47 @@ test("sub with alpha", async () => {
     expect(a).toEqual([-6, -6, -6]);
 });
 
+for (const op of ["add", "sub"] as const) {
+    for (const alpha of [undefined, 0, 2, -3]) {
+        test(`${op} broadcasts with alpha ${alpha}`, async () => {
+            const x = tensor([[1, 2], [3, 4]]);
+            const other = tensor([3]);
+            const expected = {
+                add: [
+                    [[4, 5], [6, 7]],
+                    [[1, 2], [3, 4]],
+                    [[7, 8], [9, 10]],
+                    [[-8, -7], [-6, -5]],
+                ],
+                sub: [
+                    [[-2, -1], [0, 1]],
+                    [[1, 2], [3, 4]],
+                    [[-5, -4], [-3, -2]],
+                    [[10, 11], [12, 13]],
+                ],
+            }[op][[undefined, 0, 2, -3].indexOf(alpha)];
+            expect(await x[op](other, alpha).toArrayAsync()).toEqual(expected);
+            expect(x[`${op}_`](other, alpha)).toBe(x);
+            expect(await x.toArrayAsync()).toEqual(expected);
+        });
+
+        test(`${op} backward with alpha ${alpha} and weighted gradient`, async () => {
+            const x = tensor({ data: [1, 2], requiresGrad: true });
+            const other = tensor({ data: [3, 4], requiresGrad: true });
+            x[op](other, alpha).mul(tensor([2, -4])).sum().backward();
+            expect(await x.grad!.toArrayAsync()).toEqual([2, -4]);
+            const expected = {
+                add: [[2, -4], [0, 0], [4, -8], [-6, 12]],
+                sub: [[-2, 4], [0, 0], [-4, 8], [6, -12]],
+            }[op][[undefined, 0, 2, -3].indexOf(alpha)];
+            const actual = await other.grad!.toArrayAsync() as number[];
+            for (let i = 0; i < expected.length; i++) {
+                expect(actual[i]).toBeCloseTo(expected[i]);
+            }
+        });
+    }
+}
+
 test("sum vector", async () => {
     const x = tensor([1, 2, 3]);
     const y = x.sum();

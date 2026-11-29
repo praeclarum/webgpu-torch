@@ -61,7 +61,7 @@ function writeParams(inputName: string, otherIsScalar: boolean, hasAlpha: boolea
         w.writeLine(`other: other,`);
     }
     if (hasAlpha) {
-        w.writeLine(`alpha: ${alphaName} || 1.0,`);
+        w.writeLine(`alpha: ${alphaName} ?? 1.0,`);
     }
     w.dedent();
     w.writeLine(`};`);
@@ -130,7 +130,7 @@ function writeTensorCode(): void {
                 }
                 w.writeLine(`size: shapeSize(broadcasted.output.shape),`);
                 if (hasAlpha) {
-                    w.writeLine(`alpha: alpha || 1.0,`);
+                    w.writeLine(`alpha: alpha ?? 1.0,`);
                 }
                 w.dedent();
                 w.writeLine(`};`);
@@ -376,7 +376,7 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             }
             w.writeLine(`size: shapeSize(broadcasted.output.shape),`);
             if (hasAlpha) {
-                w.writeLine(`alpha: alpha || 1.0,`);
+                w.writeLine(`alpha: alpha ?? 1.0,`);
             }
             w.dedent();
             w.writeLine(`};`);

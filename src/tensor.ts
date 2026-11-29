@@ -672,7 +672,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad; otherGrad = outputGrad
+    * inputGrad = outputGrad; otherGrad = outputGrad * alpha
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -690,7 +690,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad; otherGrad = outputGrad
+    * inputGrad = outputGrad; otherGrad = outputGrad * alpha
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -702,7 +702,7 @@ export class Tensor extends TensorBase {
             const params = {
                 size: shapeSize(this.shape),
                 other: other,
-                alpha: alpha || 1.0,
+                alpha: alpha ?? 1.0,
             };
             return this.runKernelInplace("add_scalar_", { dtype: this.dtype }, params);
         } else {
@@ -727,13 +727,13 @@ export class Tensor extends TensorBase {
                     otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
                     outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
                     size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return this.runKernelInplace("add_strided_", { dtype: this.dtype }, params, other);
             } else {
                 const params = {
                     size: shapeSize(this.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return this.runKernelInplace("add_", { dtype: this.dtype }, params, other);
             }
@@ -2729,7 +2729,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad; otherGrad = -outputGrad
+    * inputGrad = outputGrad; otherGrad = -outputGrad * alpha
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -2749,7 +2749,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad; otherGrad = -outputGrad
+    * inputGrad = outputGrad; otherGrad = -outputGrad * alpha
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -2767,7 +2767,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad; otherGrad = -outputGrad
+    * inputGrad = outputGrad; otherGrad = -outputGrad * alpha
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -2779,7 +2779,7 @@ export class Tensor extends TensorBase {
             const params = {
                 size: shapeSize(this.shape),
                 other: other,
-                alpha: alpha || 1.0,
+                alpha: alpha ?? 1.0,
             };
             return this.runKernelInplace("sub_scalar_", { dtype: this.dtype }, params);
         } else {
@@ -2804,13 +2804,13 @@ export class Tensor extends TensorBase {
                     otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
                     outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
                     size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return this.runKernelInplace("sub_strided_", { dtype: this.dtype }, params, other);
             } else {
                 const params = {
                     size: shapeSize(this.shape),
-                    alpha: alpha || 1.0,
+                    alpha: alpha ?? 1.0,
                 };
                 return this.runKernelInplace("sub_", { dtype: this.dtype }, params, other);
             }
