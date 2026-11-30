@@ -1,7 +1,7 @@
 import { Tensor } from "./tensor";
 import { embedding, tensor } from "./ops_artisanal";
 import { sumTo } from "./dispatch_reduce";
-import { indexAdd, prefixSums, scatter } from "./dispatch_index";
+import { indexAdd, prefixSums, scatter, scatterAddTuning } from "./dispatch_index";
 import { KernelNode, ViewNode } from "./graph";
 import { ones, zeros } from "./factories";
 
@@ -295,10 +295,23 @@ test("gathers of contiguous rows with one index each copy whole rows", () => {
     expect(kernelName(weight.gather(0, zeros([3, 70], "int32")))).toBe("gather_r2");
 });
 
-test("scatterAdd scans few entries per destination and sorts many", () => {
-    const loop = ones([3, 5]).scatterAdd(1, zeros([3, 16], "int32"), ones([3, 16]));
+/** Runs `f` with `scatterAdd` scanning at most `maxLoopEntries` entries whatever the work. */
+function withLoopLimit<T>(maxLoopEntries: number, f: () => T): T {
+    const saved = { ...scatterAddTuning };
+    scatterAddTuning.maxLoopEntries = maxLoopEntries;
+    scatterAddTuning.maxLoopWork = 0;
+    try {
+        return f();
+    } finally {
+        Object.assign(scatterAddTuning, saved);
+    }
+}
+
+test("scatterAdd scans entries when that is little work and sorts otherwise", () => {
+    const loop = ones([3, 5]).scatterAdd(1, zeros([3, 100], "int32"), ones([3, 100]));
     expect(kernelName(loop)).toBe("scatter_add_loop_r2");
-    const sorted = ones([3, 5]).scatterAdd(1, zeros([3, 17], "int32"), ones([3, 17]));
+    expect(kernelName(withLoopLimit(4, () => ones([3, 5]).scatterAdd(1, zeros([3, 4], "int32"), ones([3, 4]))))).toBe("scatter_add_loop_r2");
+    const sorted = withLoopLimit(4, () => ones([3, 5]).scatterAdd(1, zeros([3, 5], "int32"), ones([3, 5])));
     expect(kernelName(sorted)).toBe("scatter_add_sorted_r2");
     // One bucket per destination element that the index can reach.
     const offsets = new Tensor(sorted.node.node.inputs[1]);
@@ -307,7 +320,7 @@ test("scatterAdd scans few entries per destination and sorts many", () => {
 
 test("indexAdd sorts a shared index once, not once per slice element", async () => {
     const index = int32(Array.from({ length: 40 }, (_, i) => (i * 7) % 6));
-    const grad = indexAdd(zeros([6, 64]), 0, index, ones([40, 64]), { inplace: false });
+    const grad = withLoopLimit(4, () => indexAdd(zeros([6, 64]), 0, index, ones([40, 64]), { inplace: false }));
     expect(kernelName(grad)).toBe("scatter_add_sorted_r2");
     expect(new Tensor(grad.node.node.inputs[1]).shape).toEqual([6 + 1]);
     expect(new Tensor(grad.node.node.inputs[2]).shape).toEqual([40]);
@@ -330,7 +343,7 @@ test("more entries than one workgroup sorts take radix passes", async () => {
     // 3000 entries and 70000 keys: three 8-bit passes. Checksums from PyTorch.
     const index = int32(Array.from({ length: 3000 }, (_, i) => (i * 7919) % 70000));
     const src = tensor(Array.from({ length: 6000 }, (_, i) => (((i * 37) % 101) - 50) / 8)).reshape([3000, 2]);
-    const out = indexAdd(zeros([70000, 2]), 0, index, src, { inplace: false });
+    const out = withLoopLimit(4, () => indexAdd(zeros([70000, 2]), 0, index, src, { inplace: false }));
     const values = ((await out.toArrayAsync()) as number[][]).flat();
     const sum = values.reduce((a, b) => a + b, 0);
     const weighted = values.reduce((a, v, i) => a + v * ((((i * 37) % 101) / 101) + 0.5), 0);
@@ -340,7 +353,8 @@ test("more entries than one workgroup sorts take radix passes", async () => {
 
 test("sorting is linear when every entry has the same index", async () => {
     const n = 50000;
-    const out = scatter("scatterAdd", zeros([3]), 0, zeros([n], "int32"), tensor(Array.from({ length: n }, (_, i) => (((i * 37) % 101) - 50) / 8)), { inplace: false });
+    const values = tensor(Array.from({ length: n }, (_, i) => (((i * 37) % 101) - 50) / 8));
+    const out = withLoopLimit(4, () => scatter("scatterAdd", zeros([3]), 0, zeros([n], "int32"), values, { inplace: false }));
     expect(kernelName(out)).toBe("scatter_add_sorted_r1");
     // From PyTorch.
     const [first, second, third] = (await out.toArrayAsync()) as number[];

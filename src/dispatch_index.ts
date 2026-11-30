@@ -31,11 +31,21 @@ const config = {};
  */
 const minGatherRowSize = gatherRowsWorkgroup[0] / 2;
 /**
- * `scatterAdd` sums each destination's sources by scanning every index
- * entry along the scatter dim when there are at most this many, in one
- * dispatch; beyond that, the entries are first sorted by destination.
+ * How `scatterAdd` and `indexAdd` choose between scanning every index entry
+ * along the scatter dim for each destination element, in one dispatch,
+ * and sorting the entries by destination first: they scan when there are
+ * at most `maxLoopEntries` entries, or when destination elements times
+ * entries is at most `maxLoopWork`. On CI's Apple GPU, scanning 768
+ * entries for each of 1024 × 768 destinations took 13 ms, against 27 ms
+ * for atomics and 131 ms sorted, while sorting wins for GPT-2's embedding
+ * gradient, which would scan 1024 entries for 50257 × 768 destinations.
+ * Tests lower these to cover the sorted path on small tensors.
  */
-const maxLoopEntries = 16;
+export const scatterAddTuning = { maxLoopEntries: 4, maxLoopWork: 2 ** 30 };
+
+function scansEntries(destinationSize: number, entries: number): boolean {
+    return entries <= scatterAddTuning.maxLoopEntries || destinationSize * entries <= scatterAddTuning.maxLoopWork;
+}
 
 function setParams(params: KernelParamsInput, prefix: string, values: readonly number[], from: number = 0): void {
     for (let dim = from; dim < values.length; dim++) {
@@ -163,9 +173,10 @@ export interface ScatterOptions {
  *
  * `"scatterAdd"` is deterministic: each destination element is computed
  * by one invocation that sums its sources in a fixed order, so repeated
- * indices give bitwise-identical results on every run. With few entries
- * along `dim` it scans them all; otherwise the entries are sorted by
- * destination first, in time linear in the entries. For an index shared by
+ * indices give bitwise-identical results on every run. When that is
+ * little work it scans every entry along `dim` (see `scatterAddTuning`);
+ * otherwise the entries are sorted by destination first, in time linear in
+ * the entries. For an index shared by
  * every position of the other dims, `indexAdd` sorts the entries once
  * rather than once per position.
  */
@@ -227,7 +238,7 @@ function scatterAdd(input: Tensor, dim: number, index: Tensor, src: Tensor, inpl
     const entries = index.shape[dim];
     const dimSize = shape[dim];
     const limits = shape.map((size, d) => (d === dim ? size : index.shape[d]));
-    if (entries <= maxLoopEntries) {
+    if (scansEntries(shapeSize(shape), entries)) {
         return accumulate(input, dim, limits, inplace, withoutDim(src.strides, dim), {
             entries,
             indexStrides: withoutDim(index.strides, dim),
@@ -278,7 +289,7 @@ export function indexAdd(input: Tensor, dim: number, index: Tensor, src: Tensor,
     // `src`'s strides over `input`'s dims, and over the dims of `index`.
     const srcStrides = shape.map((_, d) => (d < dim ? src.strides[d] : d === dim ? 0 : src.strides[d + entryRank - 1]));
     const entryStrides = src.strides.slice(dim, dim + entryRank);
-    if (entryRank === 1 && index.shape[0] <= maxLoopEntries) {
+    if (entryRank === 1 && scansEntries(shapeSize(shape), index.shape[0])) {
         return accumulate(input, dim, shape, inplace, srcStrides, {
             entries: index.shape[0],
             indexStrides: shape.map(() => 0),

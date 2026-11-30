@@ -3,6 +3,7 @@ import { ones } from "./factories";
 import { bmm, clone, conv2d, embedding, matmul, mm, tensor } from "./ops_artisanal";
 import { elementwiseGrad } from "./dispatch_elementwise";
 import { reduceGrad } from "./dispatch_reduce";
+import { scatterAddTuning } from "./dispatch_index";
 import type { Dtype } from "./dtype";
 import { KernelNode, ViewNode } from "./graph";
 import { noGrad } from "./autograd";
@@ -1029,6 +1030,7 @@ const indexCases: IndexCase[] = [
     {"name": "scatter offset views", "op": "scatter", "args": [{"f": [5, 7], "view": [["narrow", 0, 1, 3]], "grad": true}, 1, {"i": [4, 8], "mod": 7, "mul": 1, "add": 3, "view": [["narrow", 0, 1, 3], ["slice", 1, 0, 8, 2]]}, {"f": [4, 9], "view": [["narrow", 1, 2, 5]], "grad": true}], "shape": [3, 7], "out": [0.875, -0.375, -2.5, 4.25, 3, -1.25, -5, -1.25, 0, 3.375, -3.375, -4.625, -5.875, -2.125, 2.5, 2.5, -0.875, -5.5, -4.25, -0.875, -2.125], "grads": [[0, 0, 0, 0, 0, 0, 0, -3, 0, -2.4375, 0, 0, 1.4375, 0, 0, -0.75, 0, -0.1875, 0, 0, -2.375, 0.9375, 0, 1.5, 0, 2.0625, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, -1.875, -1.3125, 0.3125, 0.875, 0, 0, 0, 0, 0, 0.375, 2, 2.5625, -2.9375, 0, 0, 0, 0, 0, 2.625, -1.8125, -1.25, -0.6875, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]},
     {"name": "scatter expanded src", "op": "scatter", "args": [{"f": [3, 5], "grad": true}, 1, {"i": [3, 4], "mod": 5, "mul": 1, "add": 1}, {"f": [1, 4], "view": [["expand", [3, 4]]], "grad": true}], "shape": [3, 5], "out": [-6.25, -6.25, -1.625, 3, -5, -6.25, -1.625, 3, -5, -2.5, -1.625, 3, -5, 3.375, -6.25], "grads": [[-3, 0, 0, 0, 0, 0, 0, 0, 0, 2.5625, 0, 0, 0, -2.375, 0], [2.6875, -3.9375, -0.0625, -2.25]]},
     {"name": "scatter rank 4", "op": "scatter", "args": [{"f": [2, 3, 5, 2], "grad": true}, 2, {"i": [2, 3, 5, 2], "mod": 5, "mul": 2, "add": 0}, {"f": [2, 3, 5, 2], "grad": true}], "shape": [2, 3, 5, 2], "out": {"sum": -3.625, "weighted": 4.05259901}, "grads": [{"sum": 0, "weighted": 0}, {"sum": -9.5625, "weighted": -8.04115099}]},
+    {"name": "scatter rank 8", "op": "scatter", "args": [{"f": [2, 2, 3, 2, 2, 2, 2, 2], "view": [["permute", [7, 0, 6, 1, 5, 2, 4, 3]]], "grad": true}, 5, {"i": [2, 2, 2, 2, 2, 3, 2, 2], "mod": 3, "mul": 1, "add": 0}, {"f": [2, 2, 2, 2, 2, 3, 2, 2], "grad": true}], "shape": [2, 2, 2, 2, 2, 3, 2, 2], "out": {"sum": -2.125, "weighted": 177.923886}, "grads": [{"sum": 0, "weighted": 0}, {"sum": -3.375, "weighted": 1.9375}]},
     {"name": "scatter_ offset view", "op": "scatter_", "args": [{"f": [4, 6], "view": [["narrow", 1, 1, 4]]}, 1, {"i": [4, 2], "mod": 4, "mul": 1, "add": 0}, {"f": [4, 3]}], "shape": [4, 4], "out": [-6.25, -1.625, -5, -0.375, 0.875, 5.5, -5, -0.375, -3.75, 0.875, 0, 4.625, 5.875, -2.125, -2.5, 2.125]},
     {"name": "scatter_ scalar transposed", "op": "scatter_", "args": [{"f": [5, 4], "view": [["t"]]}, 0, {"i": [2, 5], "mod": 4, "mul": 1, "add": 1}, -1.5], "shape": [4, 5], "out": [-6.25, -0.375, -1.5, -1.5, 4.625, -1.5, 4.25, -2.5, -1.5, -1.5, -1.5, -1.5, 2.125, -4.625, -1.5, -5, -1.5, -1.5, 0, 5.875]},
     {"name": "scatterAdd loop", "op": "scatterAdd", "args": [{"f": [3, 5], "grad": true}, 1, {"i": [3, 6], "mod": 5, "mul": 3, "add": 1}, {"f": [3, 6], "grad": true}], "shape": [3, 5], "out": [-11.25, -3.625, 6, -5.375, -2, 9.75, -1.625, 1.75, 3, -12.125, 5.5, -5.875, -5.875, -1.25, 0], "grads": [[-3, 0.3125, -2.4375, 0.875, -1.875, 1.4375, -1.3125, 2, -0.75, 2.5625, -0.1875, -2.9375, 0.375, -2.375, 0.9375], [0.3125, -1.875, -2.4375, -3, 0.875, 0.3125, 2.5625, 2, 1.4375, -0.75, -1.3125, 2.5625, 0.375, -0.1875, -2.375, -2.9375, 0.9375, 0.375]]},
@@ -1087,6 +1089,7 @@ const indexCases: IndexCase[] = [
     {"name": "repeat offset", "op": "repeat", "args": [{"f": [4, 5], "view": [["narrow", 1, 1, 3]], "grad": true}, [1, 3]], "shape": [4, 9], "out": [-1.625, 3, -5, -1.625, 3, -5, -1.625, 3, -5, -3.75, 0.875, 5.5, -3.75, 0.875, 5.5, -3.75, 0.875, 5.5, -5.875, -1.25, 3.375, -5.875, -1.25, 3.375, -5.875, -1.25, 3.375, 4.625, -3.375, 1.25, 4.625, -3.375, 1.25, 4.625, -3.375, 1.25], "grads": [[0, -3.4375, 0.4375, -1.75, 0, 0, 1.125, -1.0625, -3.25, 0, 0, -0.375, -2.5625, 1.3125, 0, 0, -1.875, 2, -0.1875, 0]]},
     {"name": "repeat rank 1", "op": "repeat", "args": [{"f": [4], "grad": true}, [3]], "shape": [12], "out": [-6.25, -1.625, 3, -5, -6.25, -1.625, 3, -5, -6.25, -1.625, 3, -5], "grads": [[-5.625, 4.3125, -3.9375, -0.0625]]},
     {"name": "repeat rank 4", "op": "repeat", "args": [{"f": [2, 1, 3, 2], "grad": true}, [1, 2, 1, 2]], "shape": [2, 2, 3, 4], "out": [-6.25, -1.625, -6.25, -1.625, 3, -5, 3, -5, -0.375, 4.25, -0.375, 4.25, -6.25, -1.625, -6.25, -1.625, 3, -5, 3, -5, -0.375, 4.25, -0.375, 4.25, -3.75, 0.875, -3.75, 0.875, 5.5, -2.5, 5.5, -2.5, 2.125, -5.875, 2.125, -5.875, -3.75, 0.875, -3.75, 0.875, 5.5, -2.5, 5.5, -2.5, 2.125, -5.875, 2.125, -5.875], "grads": [[-4.125, -3, 0.375, 1.5, -1.1875, -0.0625, -1.375, -0.25, 3.125, 4.25, -4.5, -3.375]]},
+    {"name": "repeat rank 8", "op": "repeat", "args": [{"f": [2, 1, 2, 1, 2, 1, 2, 1], "grad": true}, [1, 3, 1, 2, 1, 1, 1, 2]], "shape": [2, 3, 2, 2, 2, 1, 2, 2], "out": {"sum": -145.5, "weighted": -133.980198}, "grads": [[2.3125, -3.0625, -8.4375, -1.6875, -4.3125, 2.4375, 9.1875, 3.8125, 5, -0.375, -5.75, -5.0625, -7.6875, -0.9375, 5.8125, 6.5]]},
     {"name": "repeat zero", "op": "repeat", "args": [{"f": [2, 3], "grad": true}, [0, 2]], "shape": [0, 6], "out": [], "grads": [[0, 0, 0, 0, 0, 0]]},
     {"name": "tile", "op": "tile", "args": [{"f": [2, 3], "grad": true}, [2]], "shape": [2, 6], "out": [-6.25, -1.625, 3, -6.25, -1.625, 3, -5, -0.375, 4.25, -5, -0.375, 4.25], "grads": [[-2.125, -1.5625, -1, 1.25, 1.8125, -3.6875]]},
     {"name": "tile more dims", "op": "tile", "args": [{"f": [2, 3], "grad": true}, [2, 1, 2]], "shape": [2, 2, 6], "out": [-6.25, -1.625, 3, -6.25, -1.625, 3, -5, -0.375, 4.25, -5, -0.375, 4.25, -6.25, -1.625, 3, -6.25, -1.625, 3, -5, -0.375, 4.25, -5, -0.375, 4.25], "grads": [[-3.5625, -2.4375, -1.3125, 3.1875, -1.75, -0.625]]},
@@ -1096,6 +1099,8 @@ const indexCases: IndexCase[] = [
     {"name": "repeatInterleave flat", "op": "repeatInterleave", "args": [{"f": [2, 3], "grad": true}, 2], "shape": [12], "out": [-6.25, -6.25, -1.625, -1.625, 3, 3, -5, -5, -0.375, -0.375, 4.25, 4.25], "grads": [[-2.6875, -1.5625, -0.4375, 0.6875, 1.8125, -3.125]]},
     {"name": "repeatInterleave transposed", "op": "repeatInterleave", "args": [{"f": [3, 2], "view": [["t"]], "grad": true}, 2, 1], "shape": [2, 6], "out": [-6.25, -6.25, 3, 3, -0.375, -0.375, -1.625, -1.625, -5, -5, 4.25, 4.25], "grads": [[-2.6875, 0.6875, -1.5625, 1.8125, -0.4375, -3.125]]},
     {"name": "repeatInterleave rank 1", "op": "repeatInterleave", "args": [{"f": [5], "grad": true}, 3, 0], "shape": [15], "out": [-6.25, -6.25, -6.25, -1.625, -1.625, -1.625, 3, 3, 3, -5, -5, -5, -0.375, -0.375, -0.375], "grads": [[-5.125, 0.4375, -0.0625, -0.5625, -1.0625]]},
+    {"name": "repeatInterleave rank 4", "op": "repeatInterleave", "args": [{"f": [2, 3, 1, 2], "grad": true}, 2, 2], "shape": [2, 3, 2, 2], "out": [-6.25, -1.625, -6.25, -1.625, 3, -5, 3, -5, -0.375, 4.25, -0.375, 4.25, -3.75, 0.875, -3.75, 0.875, 5.5, -2.5, 5.5, -2.5, 2.125, -5.875, 2.125, -5.875], "grads": [[-5.4375, 1.1875, -3.1875, 3.4375, -0.9375, -0.375, 1.3125, -4.1875, 3.5625, -1.9375, -0.25, 0.3125]]},
+    {"name": "tile rank 1", "op": "tile", "args": [{"f": [3], "grad": true}, [2, 2]], "shape": [2, 6], "out": [-6.25, -1.625, 3, -6.25, -1.625, 3, -6.25, -1.625, 3, -6.25, -1.625, 3], "grads": [[-0.875, 0.25, -4.6875]]},
     {"name": "repeatInterleave zero", "op": "repeatInterleave", "args": [{"f": [2, 3], "grad": true}, 0, 1], "shape": [2, 0], "out": [], "grads": [[0, 0, 0, 0, 0, 0]]},
     {"name": "permute", "op": "permute", "args": [{"f": [2, 3, 4], "grad": true}, [2, 0, 1]], "shape": [4, 2, 3], "out": [-6.25, -0.375, 5.5, -1.25, 4.625, -2.125, -1.625, 4.25, -2.5, 3.375, -3.375, 2.5, 3, -3.75, 2.125, -4.625, 1.25, -5.5, -5, 0.875, -5.875, 0, 5.875, -0.875], "grads": [[-3, -1.3125, 0.375, 2.0625, 0.3125, 2, -2.375, -0.6875, -2.4375, -0.75, 0.9375, 2.625, 0.875, 2.5625, -1.8125, -0.125, -1.875, -0.1875, 1.5, -2.875, 1.4375, -2.9375, -1.25, 0.4375]]},
     {"name": "permute negative", "op": "permute", "args": [{"f": [2, 3, 4], "grad": true}, [-1, -3, -2]], "shape": [4, 2, 3], "out": [-6.25, -0.375, 5.5, -1.25, 4.625, -2.125, -1.625, 4.25, -2.5, 3.375, -3.375, 2.5, 3, -3.75, 2.125, -4.625, 1.25, -5.5, -5, 0.875, -5.875, 0, 5.875, -0.875], "grads": [[-3, -1.3125, 0.375, 2.0625, 0.3125, 2, -2.375, -0.6875, -2.4375, -0.75, 0.9375, 2.625, 0.875, 2.5625, -1.8125, -0.125, -1.875, -0.1875, 1.5, -2.875, 1.4375, -2.9375, -1.25, 0.4375]]},
@@ -1115,25 +1120,45 @@ const indexCases: IndexCase[] = [
 ];
 
 
+/** Runs `f` with `scatterAdd` always sorting its entries, as it does for large tensors. */
+async function withSortedScatterAdd<T>(f: () => Promise<T>): Promise<T> {
+    const saved = { ...scatterAddTuning };
+    scatterAddTuning.maxLoopEntries = 0;
+    scatterAddTuning.maxLoopWork = 0;
+    try {
+        return await f();
+    } finally {
+        Object.assign(scatterAddTuning, saved);
+    }
+}
+
+// Ops whose output or gradient adds scattered values, which scans or sorts by size.
+const scatterAddOps = ["gather", "indexSelect", "embedding", "scatterAdd", "scatterAdd_"];
+
+async function runIndexCase(c: IndexCase): Promise<void> {
+    const leaves: (Tensor | null)[] = [];
+    const args = c.args.map((arg) => buildArg(arg, leaves));
+    const output = caseOps[c.op](...args);
+    expect(output.shape).toEqual(c.shape);
+    await expectMatches(output, c.out);
+    if (c.grads === undefined) {
+        return;
+    }
+    const n = c.shape.reduce((a, b) => a * b, 1);
+    output.mul(tensor(caseWeights(n)).reshape(c.shape)).sum().backward();
+    for (let i = 0; i < c.grads.length; i++) {
+        const expected = c.grads[i];
+        if (expected !== null) {
+            await expectMatches(leaves[i]!.grad!, expected);
+        }
+    }
+}
+
 for (const c of indexCases) {
-    test(`index op case: ${c.name}`, async () => {
-        const leaves: (Tensor | null)[] = [];
-        const args = c.args.map((arg) => buildArg(arg, leaves));
-        const output = caseOps[c.op](...args);
-        expect(output.shape).toEqual(c.shape);
-        await expectMatches(output, c.out);
-        if (c.grads === undefined) {
-            return;
-        }
-        const n = c.shape.reduce((a, b) => a * b, 1);
-        output.mul(tensor(caseWeights(n)).reshape(c.shape)).sum().backward();
-        for (let i = 0; i < c.grads.length; i++) {
-            const expected = c.grads[i];
-            if (expected !== null) {
-                await expectMatches(leaves[i]!.grad!, expected);
-            }
-        }
-    });
+    test(`index op case: ${c.name}`, () => runIndexCase(c));
+    if (scatterAddOps.includes(c.op)) {
+        test(`index op case, sorted: ${c.name}`, () => withSortedScatterAdd(() => runIndexCase(c)));
+    }
 }
 
 // Expected geometry and values below come from PyTorch.
@@ -1263,7 +1288,7 @@ test("index ops and view helpers reject bad dims and shapes", () => {
     expect(() => embedding(index([0]), x.reshape([6]))).toThrow("'weight' must be 2-D");
 });
 
-test("repeated scatterAdd, indexSelect and embedding gradients are bitwise identical", async () => {
+async function expectRepeatedRunsIdentical(): Promise<void> {
     // Values of very different magnitudes round differently in each summation order.
     const n = 300;
     const values = Array.from({ length: n }, (_, i) => (i % 3 === 0 ? 1e6 : 0.1) * (i % 2 === 0 ? 1 : -1) + i * 1e-3);
@@ -1286,4 +1311,9 @@ test("repeated scatterAdd, indexSelect and embedding gradients are bitwise ident
     }
     expect(runs[1]).toEqual(runs[0]);
     expect(runs[2]).toEqual(runs[0]);
-});
+}
+
+test("repeated scatterAdd, indexSelect and embedding gradients are bitwise identical", () => expectRepeatedRunsIdentical());
+
+test("repeated sorted scatterAdd, indexSelect and embedding gradients are bitwise identical", () =>
+    withSortedScatterAdd(() => expectRepeatedRunsIdentical()));

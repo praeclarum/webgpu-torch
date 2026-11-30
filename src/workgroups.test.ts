@@ -2,6 +2,7 @@ import { getDevice } from "./devices";
 import { foldWorkgroupCounts } from "./kernel";
 import { ones, zeros } from "./factories";
 import { bmm, conv2d, matmul, mm, tensor } from "./ops_artisanal";
+import { scatterAddTuning } from "./dispatch_index";
 import type { Tensor } from "./tensor";
 
 function data(shape: number[]): Tensor {
@@ -167,6 +168,22 @@ test("folded flip and roll", async () => {
 test("folded scatter and scatterAdd", async () => {
     await expectFoldedSame(() => zeros([40, 29]).scatter(0, indices([1, 29], 40).expand([1, 29]), data([1, 29])));
     await expectFoldedSame(() => data([37, 29]).scatterAdd(0, indices([10, 29], 37), data([10, 29])));
-    // Enough keys that the prefix sums span more than three workgroups.
-    await expectFoldedSame(() => data([200, 29]).scatterAdd(0, indices([300, 29], 200), data([300, 29])));
+    // Sorted, with enough entries for radix passes whose prefix sums span more than three workgroups.
+    const saved = { ...scatterAddTuning };
+    scatterAddTuning.maxLoopEntries = 0;
+    scatterAddTuning.maxLoopWork = 0;
+    try {
+        await expectFoldedSame(() => data([200, 29]).scatterAdd(0, indices([300, 29], 200), data([300, 29])));
+        await expectFoldedSame(() => data([37, 29]).scatterAdd(0, indices([20, 29], 37), data([20, 29])));
+    } finally {
+        Object.assign(scatterAddTuning, saved);
+    }
+});
+
+test("folded repeat, embedding and in-place scatters", async () => {
+    await expectFoldedSame(() => data([37, 29]).t().repeat(2, 3));
+    await expectFoldedSame(() => data([37, 29]).repeatInterleave(2, 0));
+    await expectFoldedSame(() => data([50, 70]).index([], [null, 64]).indexSelect(0, indices([30], 50)));
+    await expectFoldedSame(() => zeros([40, 29]).scatter_(0, indices([1, 29], 40), data([1, 29])));
+    await expectFoldedSame(() => data([37, 29]).t().contiguous().scatterAdd_(1, indices([29, 30], 37), data([29, 30])));
 });
