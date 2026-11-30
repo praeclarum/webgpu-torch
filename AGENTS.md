@@ -185,6 +185,17 @@ To update only selected ops without changing unrelated PyTorch expectations, run
 
 For hand-written tests of artisanal ops, take expected values from PyTorch rather than computing them by hand.
 
+#### Installing PyTorch
+
+`testgen.ts` runs `python3` from `PATH`, and it needs `torch` and `numpy`. Install the CPU build into a venv, because system Python may refuse `pip install` (PEP 668). Do not use default PyPI: it pulls the multi-GB CUDA build, which can fill the disk. If the CPU index fails (it redirects to `download-r2.pytorch.org`, which may not resolve), install the CPU wheel directly from `download.pytorch.org` (adjust `cp312` to your Python version):
+
+```sh
+python3 -m venv /tmp/torchvenv
+/tmp/torchvenv/bin/pip install --no-cache-dir numpy torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+  || /tmp/torchvenv/bin/pip install --no-cache-dir numpy "https://download.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl"
+export PATH=/tmp/torchvenv/bin:$PATH
+```
+
 ## Adding things
 
 **An elementwise or reduction op:** add an entry to `op_table.ts`, run codegen, run `npm run build-tests` if PyTorch is available, commit the generated files.
