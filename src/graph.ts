@@ -230,7 +230,7 @@ export class KernelNode extends ComputedNode {
 
 function run(outputNodes: GraphNode[]): void {
     const device = outputNodes[0].device;
-    const [depthFirstNodes, nodesWithStorage, liveness, retainNodes] =
+    const [depthFirstNodes, nodesWithStorage, lastReads, retainNodes] =
         createExecutionPlan(outputNodes);
     const temporaryStoragePool: { [byteSize: number]: UntypedStorage[] } = {};
     const refCounts: Map<UntypedStorage, number> = new Map();
@@ -299,17 +299,12 @@ function run(outputNodes: GraphNode[]): void {
         const outputs = node.runNode(inputs, alloc);
         outputs.forEach(addRef);
         computedStorages[nodeId] = outputs;
-        // Free any nodes' storages that are not live anymore
-        for (let inLiveId of liveness.ins[i]) {
-            if (liveness.outs[i].has(inLiveId)) {
-                continue;
-            }
-            const storagesToFree = computedStorages[inLiveId];
-            delete computedStorages[inLiveId];
-            if (!(inLiveId in nodesWithStorage)) {
-                for (let storage of storagesToFree) {
-                    remRef(storage);
-                }
+        // Free the storages of nodes that no later node reads
+        for (let deadId of lastReads[i]) {
+            const storagesToFree = computedStorages[deadId];
+            delete computedStorages[deadId];
+            for (let storage of storagesToFree) {
+                remRef(storage);
             }
         }
     }
@@ -328,92 +323,79 @@ function run(outputNodes: GraphNode[]): void {
 
 function createExecutionPlan(
     outputNodes: GraphNode[]
-): [
-    GraphNode[],
-    { [nodeId: number]: GraphNode },
-    { ins: Set<NodeId>[]; outs: Set<NodeId>[] },
-    GraphNode[]
-] {
+): [GraphNode[], { [nodeId: number]: GraphNode }, NodeId[][], GraphNode[]] {
     const depthFirstNodes: GraphNode[] = [];
     const visitedNodes = new Set<number>();
     const retainNodes: GraphNode[] = outputNodes.slice();
     const nodesWithStorage: { [nodeId: number]: GraphNode } = {};
-    function topoSort(node: GraphNode) {
+    // Nodes whose inputs are still being placed. An explicit stack instead
+    // of recursion lets graphs be arbitrarily deep.
+    const stack: { node: GraphNode; nextInput: number }[] = [];
+    function visit(node: GraphNode) {
         if (visitedNodes.has(node.id)) {
             return;
         }
         visitedNodes.add(node.id);
         if (node.storageAvailable) {
             nodesWithStorage[node.id] = node;
+            depthFirstNodes.push(node);
         } else {
-            for (let input of node.inputs) {
-                topoSort(input.node);
-            }
-            if (node.refCount > 1) {
-                retainNodes.push(node);
-            }
+            stack.push({ node, nextInput: 0 });
         }
-        depthFirstNodes.push(node);
+    }
+    function topoSort(outputNode: GraphNode) {
+        visit(outputNode);
+        while (stack.length > 0) {
+            const frame = stack[stack.length - 1];
+            const inputs = frame.node.inputs;
+            if (frame.nextInput < inputs.length) {
+                visit(inputs[frame.nextInput++].node);
+                continue;
+            }
+            stack.pop();
+            if (frame.node.refCount > 1) {
+                retainNodes.push(frame.node);
+            }
+            depthFirstNodes.push(frame.node);
+        }
     }
     for (let outputNode of outputNodes) {
         topoSort(outputNode);
     }
-    const liveness = getLiveness(depthFirstNodes, retainNodes);
-    // console.log(`Liveness for node#${this.id}`, liveness);
-    return [depthFirstNodes, nodesWithStorage, liveness, retainNodes];
+    const lastReads = getLastReads(
+        depthFirstNodes,
+        nodesWithStorage,
+        retainNodes
+    );
+    return [depthFirstNodes, nodesWithStorage, lastReads, retainNodes];
 }
 
-function getLiveness(
+/**
+ * For each node in `depthFirstNodes`, the ids of the computed inputs that
+ * no later node reads, so their storages can be freed once it has run.
+ * Retained nodes are never freed. Walking backward, the first read of a
+ * node is its last.
+ */
+function getLastReads(
     depthFirstNodes: GraphNode[],
-    outputNodes: GraphNode[]
-): {
-    ins: Set<NodeId>[];
-    outs: Set<NodeId>[];
-} {
-    const n = depthFirstNodes.length;
-    const ins: Set<NodeId>[] = [];
-    const outs: Set<NodeId>[] = [];
-    for (let i = 0; i < n; i++) {
-        ins.push(new Set<NodeId>());
-        outs.push(new Set<NodeId>());
-    }
-    let changesOccurred = true;
-    while (changesOccurred) {
-        changesOccurred = false;
-        for (let i = n - 1; i >= 0; i--) {
-            const node = depthFirstNodes[i];
-            const nouts = new Set<NodeId>();
-            if (i + 1 < n) {
-                for (let inn of ins[i + 1]) {
-                    nouts.add(inn);
-                }
-            } else {
-                for (let outputNode of outputNodes) {
-                    nouts.add(outputNode.id);
-                }
+    nodesWithStorage: { [nodeId: number]: GraphNode },
+    retainNodes: GraphNode[]
+): NodeId[][] {
+    const readLater = new Set<NodeId>(retainNodes.map((node) => node.id));
+    const lastReads: NodeId[][] = new Array(depthFirstNodes.length);
+    for (let i = depthFirstNodes.length - 1; i >= 0; i--) {
+        const node = depthFirstNodes[i];
+        lastReads[i] = [];
+        if (node.id in nodesWithStorage) {
+            continue;
+        }
+        for (let input of node.inputs) {
+            const inputId = input.node.id;
+            if (!(inputId in nodesWithStorage) && !readLater.has(inputId)) {
+                readLater.add(inputId);
+                lastReads[i].push(inputId);
             }
-            changesOccurred = changesOccurred || !setsAreEqual(nouts, outs[i]);
-            const nins = new Set<NodeId>(nouts);
-            nins.delete(node.id);
-            for (let input of node.inputs) {
-                nins.add(input.node.id);
-            }
-            changesOccurred = changesOccurred || !setsAreEqual(nins, ins[i]);
-            ins[i] = nins;
-            outs[i] = nouts;
         }
     }
-    return { ins, outs };
-}
-
-function setsAreEqual<T>(a: Set<T>, b: Set<T>) {
-    if (a.size !== b.size) {
-        return false;
-    }
-    for (let item of a) {
-        if (!b.has(item)) {
-            return false;
-        }
-    }
-    return true;
+    return lastReads;
 }

@@ -129,3 +129,117 @@ test("views count as consumers", async () => {
     expect(await b.toArrayAsync()).toEqual([[-1, -2], [-3, -4]]);
     expect(y.node.node.storageAvailable).toBe(true);
 });
+
+function countAllocations(tensor: Tensor): number {
+    const device = tensor.device;
+    const alloc = device.alloc;
+    let count = 0;
+    device.alloc = (byteSize: number) => {
+        count++;
+        return alloc.call(device, byteSize);
+    };
+    try {
+        tensor.eager();
+    } finally {
+        device.alloc = alloc;
+    }
+    return count;
+}
+
+test("a chain of ops reuses two buffers", async () => {
+    let y = tensor([1, 2, 3]);
+    for (let i = 0; i < 10; i++) {
+        y = y.neg();
+    }
+    expect(countAllocations(y)).toBe(2);
+    expect(await y.toArrayAsync()).toEqual([1, 2, 3]);
+});
+
+test("a chain of ops on fresh views reuses two buffers", async () => {
+    const a = tensor([[1, 2], [3, 4]]);
+    let y = tensor([[1, 1], [1, 1]]);
+    for (let i = 0; i < 3; i++) {
+        y = a.t().mul(y);
+    }
+    expect(countAllocations(y)).toBe(2);
+    expect(await y.toArrayAsync()).toEqual([[1, 27], [8, 64]]);
+});
+
+test("retained nodes are not recycled by later nodes", async () => {
+    const y = tensor([1, 2, 3]).neg();
+    const a = y.neg();
+    let b = y.neg();
+    for (let i = 0; i < 10; i++) {
+        b = b.neg();
+    }
+    expect(await b.toArrayAsync()).toEqual([1, 2, 3]);
+    expect(y.node.node.storageAvailable).toBe(true);
+    expect(await y.toArrayAsync()).toEqual([-1, -2, -3]);
+    expect(await a.toArrayAsync()).toEqual([1, 2, 3]);
+});
+
+test("a view keeps its base's storage after the base's last read", async () => {
+    const z = tensor([[1, 2], [3, 4]]).mul(1);
+    const v = z.t();
+    const u = z.neg();
+    const w = v.mul(u.neg());
+    expect(countAllocations(w)).toBe(3);
+    expect(await w.toArrayAsync()).toEqual([[1, 6], [6, 16]]);
+});
+
+test("a node read by several consumers stays live until the last", async () => {
+    const y = tensor([1, 2, 3]).mul(2);
+    let z = y.neg();
+    for (let i = 0; i < 4; i++) {
+        z = z.neg();
+    }
+    const w = z.add(y);
+    expect(await w.toArrayAsync()).toEqual([0, 0, 0]);
+    expect(y.node.node.storageAvailable).toBe(true);
+    expect(z.node.node.storageAvailable).toBe(false);
+});
+
+test("in-place op keeps the old values for a pending chain of views", async () => {
+    const x = tensor([[1, 2], [3, 4]]);
+    let y = tensor([[1, 1], [1, 1]]);
+    for (let i = 0; i < 3; i++) {
+        y = x.t().mul(y);
+    }
+    x.add_(1);
+    expect(await y.toArrayAsync()).toEqual([[1, 27], [8, 64]]);
+    expect(await x.toArrayAsync()).toEqual([[2, 3], [4, 5]]);
+});
+
+test("deep graphs do not overflow the stack", async () => {
+    let y = tensor([1, 2, 3]);
+    for (let i = 0; i < 10000; i++) {
+        y = y.neg();
+    }
+    expect(await y.toArrayAsync()).toEqual([1, 2, 3]);
+});
+
+function bestRunTime(freshViews: boolean, length: number): number {
+    const a = tensor([[1, 1], [1, 1]]);
+    const at = a.t();
+    let best = Infinity;
+    for (let trial = 0; trial < 3; trial++) {
+        let y = tensor([[1, 2], [3, 4]]);
+        for (let i = 0; i < length; i++) {
+            y = (freshViews ? a.t() : at).mul(y);
+        }
+        const start = performance.now();
+        y.eager();
+        best = Math.min(best, performance.now() - start);
+    }
+    return best;
+}
+
+test("running a chain of ops on fresh views scales like reusing one view", () => {
+    // Planning used to be quadratic in the number of fresh views.
+    const length = 4000;
+    bestRunTime(true, 10);
+    bestRunTime(false, 10);
+    const freshViews = bestRunTime(true, length);
+    const reusedView = bestRunTime(false, length);
+    expect(freshViews).toBeLessThan(3 * reusedView);
+});
