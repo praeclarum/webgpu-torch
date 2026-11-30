@@ -110,7 +110,14 @@ export const registry: AnOpSpec[] = [
         backward: "inputGrad = outputGrad / other; otherGrad = -outputGrad * input / (other * other)",
     },
     // digamma: special
-    // erf: special
+    {
+        name: "erf",
+        type: "unary",
+        // Abramowitz and Stegun 7.1.26 (absolute error <= 1.5e-7), with the
+        // erfc polynomial `q` evaluated on |x| so it never cancels.
+        forward: "var ax = abs(input); var t = 1.0 / (1.0 + 0.3275911 * ax); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax); output = sign(input) * (1.0 - q)",
+        backward: "inputGrad = outputGrad * 1.1283791670955126 * exp(-input * input)",
+    },
     // erfc: special
     // erfinv: special
     {
@@ -373,6 +380,89 @@ export const registry: AnOpSpec[] = [
         type: "binary",
         forward: "output = input == 0.0 ? 0.0 : input * log(other)",
         backward: "inputGrad = input == 0.0 && other <= 0.0 ? 0.0 : outputGrad * log(other); otherGrad = outputGrad * input / other;",
+    },
+    // === Non-linear activations (torch.nn.functional) ===
+    // Every exp() and tanh() argument is bounded so neither branch of a
+    // select can overflow. tanh(u) is replaced by sign(u) for |u| >= 9, where
+    // it is already +-1 in f32, so 1 - tanh(u)^2 is exactly 0 there.
+    {
+        name: "gelu",
+        type: "unary",
+        // 0.5 x (1 + erf(x / sqrt(2))), with erf inlined as in `erf`. For
+        // x < 0, 1 + erf(x / sqrt(2)) is erfc(|x| / sqrt(2)) = q exactly,
+        // which avoids cancellation.
+        forward: "var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); output = 0.5 * input * (input >= 0.0 ? 2.0 - q : q)",
+        backward: "var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); inputGrad = outputGrad * (0.5 * (input >= 0.0 ? 2.0 - q : q) + input * 0.3989422804014327 * exp(-0.5 * input * input))",
+    },
+    {
+        name: "geluTanh",
+        type: "unary",
+        forward: "var u = 0.7978845608028654 * (input + 0.044715 * input * input * input); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); output = 0.5 * input * (1.0 + th)",
+        backward: "var x2 = input * input; var u = 0.7978845608028654 * (input + 0.044715 * input * x2); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); inputGrad = outputGrad * (0.5 * (1.0 + th) + 0.5 * input * (1.0 - th * th) * 0.7978845608028654 * (1.0 + 0.134145 * x2))",
+    },
+    {
+        name: "hardsigmoid",
+        nnName: "Hardsigmoid",
+        torchName: "torch.nn.functional.hardsigmoid",
+        nnOp: true,
+        type: "unary",
+        forward: "output = min(max(input + 3.0, 0.0), 6.0) / 6.0",
+        backward: "inputGrad = input > -3.0 && input < 3.0 ? outputGrad / 6.0 : 0.0",
+    },
+    {
+        name: "hardswish",
+        nnName: "Hardswish",
+        torchName: "torch.nn.functional.hardswish",
+        nnOp: true,
+        type: "unary",
+        forward: "output = input * min(max(input + 3.0, 0.0), 6.0) / 6.0",
+        backward: "inputGrad = input <= -3.0 ? 0.0 : (input < 3.0 ? outputGrad * (input / 3.0 + 0.5) : outputGrad)",
+    },
+    {
+        name: "logsigmoid",
+        nnName: "LogSigmoid",
+        nnOp: true,
+        type: "unary",
+        forward: "output = min(input, 0.0) - log(1.0 + exp(-abs(input)))",
+        backward: "var e = exp(-abs(input)); inputGrad = outputGrad * (input >= 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e))",
+    },
+    {
+        name: "mish",
+        nnName: "Mish",
+        torchName: "torch.nn.functional.mish",
+        nnOp: true,
+        type: "unary",
+        // tanh(softplus(x)) = n / (n + 2) with n = e^x (e^x + 2); like
+        // PyTorch's softplus threshold, x > 20 is treated as tanh(...) = 1.
+        forward: "var e = exp(min(input, 20.0)); var n = e * (e + 2.0); output = input * (n / (n + 2.0))",
+        backward: "var e = exp(min(input, 20.0)); var n = e * (e + 2.0); var d = n + 2.0; inputGrad = outputGrad * (n / d + input * (4.0 * (n + 1.0) / (d * d)) * (e / (1.0 + e)))",
+    },
+    {
+        name: "quickGelu",
+        nnName: "QuickGELU",
+        nnOp: true,
+        type: "unary",
+        forward: "var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); output = input * s",
+        backward: "var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); inputGrad = outputGrad * (s + z * s * (1.0 - s))",
+    },
+    {
+        name: "relu6",
+        nnName: "ReLU6",
+        torchName: "torch.nn.functional.relu6",
+        nnOp: true,
+        type: "unary",
+        forward: "output = min(max(input, 0.0), 6.0)",
+        backward: "inputGrad = input > 0.0 && input < 6.0 ? outputGrad : 0.0",
+    },
+    {
+        name: "selu",
+        nnName: "SELU",
+        torchName: "torch.nn.functional.selu",
+        nnOp: true,
+        type: "unary",
+        // scale = 1.0507009873554804934193349852946, scale * alpha = 1.7580993408473766
+        forward: "output = input > 0.0 ? 1.0507009873554805 * input : 1.7580993408473766 * (exp(min(input, 0.0)) - 1.0)",
+        backward: "inputGrad = input > 0.0 ? outputGrad * 1.0507009873554805 : outputGrad * 1.7580993408473766 * exp(min(input, 0.0))",
     },
     // === Math operations / Reduction Ops ===
     // argmax: indices

@@ -1,3 +1,4 @@
+import * as opgen from "./ops_opgen";
 import { ones } from "./factories";
 import { bmm, clone, conv2d, matmul, mm, tensor } from "./ops_artisanal";
 import { elementwiseGrad } from "./dispatch_elementwise";
@@ -846,3 +847,36 @@ test("view [2, 3] as [3, 2]", async () => {
     expect(c.strides).toEqual([2, 1]);
     expect(await c.toArrayAsync()).toEqual([[25.0, -102.0], [-1.0, 7.0], [-95.0, -38.0]]);
 });
+
+
+/** PyTorch float32 outputs and gradients at [-100, -50, -20, 20, 50, 100]. */
+const activationStabilityExpected: { [name: string]: [number[], number[]] } = {
+    erf: [[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+    gelu: [[-0.0, -0.0, -0.0, 20.0, 50.0, 100.0], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+    geluTanh: [[-0.0, -0.0, -0.0, 20.0, 50.0, 100.0], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+    quickGelu: [[-0.0, -5.50186888e-36, -3.29340708e-14, 20.0, 50.0, 100.0], [0.0, -9.25414313e-36, -5.44070844e-14, 1.0, 1.0, 1.0]],
+    mish: [[-3.78350585e-42, -9.64374979e-21, -4.12230747e-08, 20.0, 50.0, 100.0], [3.78350585e-44, -9.45087454e-21, -3.91619217e-08, 1.0, 1.0, 1.0]],
+    relu6: [[0.0, 0.0, 0.0, 6.0, 6.0, 6.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+    hardsigmoid: [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+    hardswish: [[-0.0, -0.0, -0.0, 20.0, 50.0, 100.0], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+    selu: [[-1.75809932, -1.75809932, -1.75809932, 21.0140209, 52.5350494, 105.070099], [6.58610278e-44, 3.39093387e-22, 3.62371289e-09, 1.05070102, 1.05070102, 1.05070102]],
+    logsigmoid: [[-100.0, -50.0, -20.0, -2.06115369e-09, -1.92874989e-22, -3.9236357e-44], [1.0, 1.0, 1.0, 2.06115369e-09, 1.92874989e-22, 3.78350585e-44]],
+};
+
+for (const [name, [expectedOutput, expectedGrad]] of Object.entries(activationStabilityExpected)) {
+    test(`${name} is finite and matches PyTorch at |x| up to 100`, async () => {
+        const input = tensor({ data: [-100, -50, -20, 20, 50, 100], requiresGrad: true });
+        const output = (opgen as any)[name](input) as Tensor;
+        output.sum().backward();
+        const actual: [number[], number[]] = [
+            (await output.toArrayAsync()) as number[],
+            (await input.grad!.toArrayAsync()) as number[],
+        ];
+        for (const [values, expected] of [[actual[0], expectedOutput], [actual[1], expectedGrad]]) {
+            for (let i = 0; i < expected.length; i++) {
+                expect(Number.isFinite(values[i])).toBe(true);
+                expect(Math.abs(values[i] - expected[i])).toBeLessThanOrEqual(1e-6 * Math.max(1, Math.abs(expected[i])));
+            }
+        }
+    });
+}

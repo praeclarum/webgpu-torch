@@ -431,6 +431,25 @@ export function divide(input: Tensor, other: number | Tensor): Tensor {
     return div(input, other);
 }
 /**
+* ![Plot of erf and its gradient](../../plots/erf.svg)
+*
+* Calculates:
+* ```js
+* var ax = abs(input); var t = 1.0 / (1.0 + 0.3275911 * ax); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax); output = sign(input) * (1.0 - q)
+* ```
+*
+* Gradient:
+* ```js
+* inputGrad = outputGrad * 1.1283791670955126 * exp(-input * input)
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function erf(input: Tensor): Tensor {
+    return unary(functions.ErfFunction, input);
+}
+/**
 * ![Plot of exp and its gradient](../../plots/exp.svg)
 *
 * Calculates:
@@ -1173,6 +1192,186 @@ export function fix(input: Tensor): Tensor {
 */
 export function xlogy(input: Tensor, other: number | Tensor): Tensor {
     return binary(functions.XlogyFunction, input, other);
+}
+/**
+* ![Plot of gelu and its gradient](../../plots/gelu.svg)
+*
+* Calculates:
+* ```js
+* var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); output = 0.5 * input * (input >= 0.0 ? 2.0 - q : q)
+* ```
+*
+* Gradient:
+* ```js
+* var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); inputGrad = outputGrad * (0.5 * (input >= 0.0 ? 2.0 - q : q) + input * 0.3989422804014327 * exp(-0.5 * input * input))
+* ```
+*
+* @param input the input tensor of any shape
+* @param approximate `"none"` computes `gelu`, `"tanh"` computes `geluTanh`
+* @returns the output tensor
+*/
+export function gelu(input: Tensor, approximate: "none" | "tanh" = "none"): Tensor {
+    switch (approximate) {
+        case "none":
+            break;
+        case "tanh":
+            return geluTanh(input);
+        default:
+            throw new Error(`gelu: approximate must be 'none' or 'tanh', got '${approximate}'`);
+    }
+    return unary(functions.GeluFunction, input);
+}
+/**
+* ![Plot of geluTanh and its gradient](../../plots/geluTanh.svg)
+*
+* Calculates:
+* ```js
+* var u = 0.7978845608028654 * (input + 0.044715 * input * input * input); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); output = 0.5 * input * (1.0 + th)
+* ```
+*
+* Gradient:
+* ```js
+* var x2 = input * input; var u = 0.7978845608028654 * (input + 0.044715 * input * x2); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); inputGrad = outputGrad * (0.5 * (1.0 + th) + 0.5 * input * (1.0 - th * th) * 0.7978845608028654 * (1.0 + 0.134145 * x2))
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function geluTanh(input: Tensor): Tensor {
+    return unary(functions.GeluTanhFunction, input);
+}
+/**
+* ![Plot of hardsigmoid and its gradient](../../plots/hardsigmoid.svg)
+*
+* Calculates:
+* ```js
+* output = min(max(input + 3.0, 0.0), 6.0) / 6.0
+* ```
+*
+* Gradient:
+* ```js
+* inputGrad = input > -3.0 && input < 3.0 ? outputGrad / 6.0 : 0.0
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function hardsigmoid(input: Tensor): Tensor {
+    return unary(functions.HardsigmoidFunction, input);
+}
+/**
+* ![Plot of hardswish and its gradient](../../plots/hardswish.svg)
+*
+* Calculates:
+* ```js
+* output = input * min(max(input + 3.0, 0.0), 6.0) / 6.0
+* ```
+*
+* Gradient:
+* ```js
+* inputGrad = input <= -3.0 ? 0.0 : (input < 3.0 ? outputGrad * (input / 3.0 + 0.5) : outputGrad)
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function hardswish(input: Tensor): Tensor {
+    return unary(functions.HardswishFunction, input);
+}
+/**
+* ![Plot of logsigmoid and its gradient](../../plots/logsigmoid.svg)
+*
+* Calculates:
+* ```js
+* output = min(input, 0.0) - log(1.0 + exp(-abs(input)))
+* ```
+*
+* Gradient:
+* ```js
+* var e = exp(-abs(input)); inputGrad = outputGrad * (input >= 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e))
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function logsigmoid(input: Tensor): Tensor {
+    return unary(functions.LogsigmoidFunction, input);
+}
+/**
+* ![Plot of mish and its gradient](../../plots/mish.svg)
+*
+* Calculates:
+* ```js
+* var e = exp(min(input, 20.0)); var n = e * (e + 2.0); output = input * (n / (n + 2.0))
+* ```
+*
+* Gradient:
+* ```js
+* var e = exp(min(input, 20.0)); var n = e * (e + 2.0); var d = n + 2.0; inputGrad = outputGrad * (n / d + input * (4.0 * (n + 1.0) / (d * d)) * (e / (1.0 + e)))
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function mish(input: Tensor): Tensor {
+    return unary(functions.MishFunction, input);
+}
+/**
+* ![Plot of quickGelu and its gradient](../../plots/quickGelu.svg)
+*
+* Calculates:
+* ```js
+* var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); output = input * s
+* ```
+*
+* Gradient:
+* ```js
+* var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); inputGrad = outputGrad * (s + z * s * (1.0 - s))
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function quickGelu(input: Tensor): Tensor {
+    return unary(functions.QuickGeluFunction, input);
+}
+/**
+* ![Plot of relu6 and its gradient](../../plots/relu6.svg)
+*
+* Calculates:
+* ```js
+* output = min(max(input, 0.0), 6.0)
+* ```
+*
+* Gradient:
+* ```js
+* inputGrad = input > 0.0 && input < 6.0 ? outputGrad : 0.0
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function relu6(input: Tensor): Tensor {
+    return unary(functions.Relu6Function, input);
+}
+/**
+* ![Plot of selu and its gradient](../../plots/selu.svg)
+*
+* Calculates:
+* ```js
+* output = input > 0.0 ? 1.0507009873554805 * input : 1.7580993408473766 * (exp(min(input, 0.0)) - 1.0)
+* ```
+*
+* Gradient:
+* ```js
+* inputGrad = input > 0.0 ? outputGrad * 1.0507009873554805 : outputGrad * 1.7580993408473766 * exp(min(input, 0.0))
+* ```
+*
+* @param input the input tensor of any shape
+* @returns the output tensor
+*/
+export function selu(input: Tensor): Tensor {
+    return unary(functions.SeluFunction, input);
 }
 /**
 * Calculates:

@@ -19,6 +19,24 @@ const binaryEdgeTestValues: { [opName: string]: [number, number][] } = {
     pow: [[0, 1], [0, 2], [0, -1], [-2, 3], [-2, 0], [-2, 0.5], [2, 0]],
     atan2: [[0, -1], [1, 0], [0, 1], [-1, 0]],
 };
+/** Extra inputs at the kinks and edges of unary ops. */
+const unaryEdgeTestValues: { [opName: string]: number[] } = {
+    gelu: [-4.0, 4.0],
+    relu6: [3.0, 6.0, 7.0],
+    hardsigmoid: [-4.0, -3.0, 3.0, 4.0],
+    hardswish: [-4.0, -3.0, 3.0, 4.0],
+};
+/**
+ * Python for `f(x)` of each unary op whose PyTorch reference is not
+ * `torch.<name>` or a `torch.nn.functional` callable with `inplace=`. It is
+ * used for both the op and its in-place form.
+ */
+const pythonUnaryOverrides: { [name: string]: string } = {
+    gelu: `torch.nn.functional.gelu(x)`,
+    geluTanh: `torch.nn.functional.gelu(x, approximate="tanh")`,
+    quickGelu: `x * torch.sigmoid(1.702 * x)`,
+    logsigmoid: `torch.nn.functional.logsigmoid(x)`,
+};
 
 const selectedOps = process.argv.slice(2);
 for (const name of selectedOps) {
@@ -212,11 +230,16 @@ function writePythonTests() {
         const argsS = args.join(", ");
         const alphaArg = hasAlpha ? `, **({} if alpha is None else {"alpha": alpha})` : "";
         const resultInputs = hasAlpha ? `[${args}] + ([] if alpha is None else [alpha])` : `[${args}]`;
+        const unaryOverride = isUnary ? pythonUnaryOverrides[opName] : undefined;
         w.writeLine(`def test_${kernelName}_value(${paramsS}):`);
         w.indent();
         w.writeLine(`grads = []`);
         w.writeLine(`gradError = False`);
-        if (isInplace) {
+        if (isInplace && unaryOverride) {
+            w.writeLine(`input = torch.tensor(input, dtype=torch.float32)`);
+            w.writeLine(`output = (lambda x: ${unaryOverride})(input.clone())`);
+        }
+        else if (isInplace) {
             w.writeLine(`input = torch.tensor(input, dtype=torch.float32)`);
             w.writeLine(`output = input.clone()`);
             if (opSpec.torchName && opSpec.torchName.startsWith("torch.nn.functional")) {
@@ -244,7 +267,12 @@ function writePythonTests() {
                 w.writeLine(`other = other[0] if scalar else torch.tensor(other, dtype=torch.float32, requires_grad=True)`);
             }
             const functionName = opSpec.torchName ?? `torch.${kernelName}`;
-            w.writeLine(`output = ${functionName}(${argsS}${alphaArg})`);
+            if (unaryOverride) {
+                w.writeLine(`output = (lambda x: ${unaryOverride})(input)`);
+            }
+            else {
+                w.writeLine(`output = ${functionName}(${argsS}${alphaArg})`);
+            }
             if (opSpec.backward) {
                 w.writeLine(`try:`);
                 w.indent();
@@ -269,6 +297,9 @@ function writePythonTests() {
         w.indent();
         if (isUnary) {
             for (const v of unaryTestValues) {
+                w.writeLine(`test_${kernelName}_value([${v}])`);
+            }
+            for (const v of unaryEdgeTestValues[opName] ?? []) {
                 w.writeLine(`test_${kernelName}_value([${v}])`);
             }
         }

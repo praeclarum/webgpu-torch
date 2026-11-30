@@ -25,6 +25,48 @@ function insertCodegenIntoFile(path: string, codegen: string): void {
     writeFile(path, newCode);
 }
 
+/**
+ * Unary ops whose function and methods take a string argument, like
+ * PyTorch's `gelu(input, approximate)`, that picks another op-table op on
+ * the host. The first value is the default and runs the op itself.
+ */
+const hostVariants: { [opName: string]: { param: string, values: [string, string][] } } = {
+    gelu: { param: "approximate", values: [["none", "gelu"], ["tanh", "geluTanh"]] },
+};
+
+/** The declaration of an op's host variant parameter, as in `approximate: "none" | "tanh" = "none"`, or "". */
+function hostVariantParam(opSpec: OpSpec): string {
+    const variant = hostVariants[opSpec.name];
+    if (!variant) {
+        return "";
+    }
+    const values = variant.values.map(([value]) => JSON.stringify(value));
+    return `${variant.param}: ${values.join(" | ")} = ${values[0]}`;
+}
+
+/** Writes a switch that returns `call(opName)` for each non-default host variant and throws on unknown values. */
+function writeHostVariantSwitch(opSpec: OpSpec, w: CodeWriter, call: (opName: string) => string): void {
+    const variant = hostVariants[opSpec.name];
+    if (!variant) {
+        return;
+    }
+    const values = variant.values.map(([value]) => `'${value}'`).join(" or ");
+    w.writeLine(`switch (${variant.param}) {`);
+    w.indent();
+    for (const [i, [value, opName]] of variant.values.entries()) {
+        w.writeLine(`case ${JSON.stringify(value)}:`);
+        w.indent();
+        w.writeLine(i === 0 ? "break;" : `return ${call(opName)};`);
+        w.dedent();
+    }
+    w.writeLine(`default:`);
+    w.indent();
+    w.writeLine(`throw new Error(\`${opSpec.name}: ${variant.param} must be ${values}, got '\${${variant.param}}'\`);`);
+    w.dedent();
+    w.dedent();
+    w.writeLine(`}`);
+}
+
 function writeOpHeader(opSpec: OpSpec, name: string, isAlias: boolean, suffix: string, w: CodeWriter) {
     const hasAlpha = opSpec.alpha ?? false;
     const isBinary = opSpec.type === "binary";
@@ -46,7 +88,7 @@ function writeOpHeader(opSpec: OpSpec, name: string, isAlias: boolean, suffix: s
             w.writeLine(`${name}(alpha?: number): Tensor${suffix}`);
         }
         else {
-            w.writeLine(`${name}(): Tensor${suffix}`);
+            w.writeLine(`${name}(${hostVariantParam(opSpec)}): Tensor${suffix}`);
         }
     }
 };
@@ -59,6 +101,9 @@ function opArgs(opSpec: OpSpec): string {
     }
     if (opSpec.alpha) {
         args.push("alpha");
+    }
+    if (hostVariants[opSpec.name]) {
+        args.push(hostVariants[opSpec.name].param);
     }
     return args.map((arg) => ", " + arg).join("");
 }
@@ -87,6 +132,7 @@ function writeTensorCode(): void {
             writeOpHeader(opSpec, name, false, " {", w);
             w.indent();
             if (isInplace) {
+                writeHostVariantSwitch(opSpec, w, (variantName) => `elementwiseInplace("${variantName}", this)`);
                 w.writeLine(`return elementwiseInplace("${opSpec.name}", this${elementwiseDispatchArgs(opSpec, "alpha")});`);
             }
             else if (isReduction) {
@@ -296,6 +342,11 @@ function writeOpDocs(opSpec: OpSpec, inputName: string, isAlias: boolean, w: Cod
             }
             else {
             }
+            const variant = hostVariants[opSpec.name];
+            if (variant) {
+                const values = variant.values.map(([value, opName]) => `\`"${value}"\` computes \`${opName}\``);
+                w.writeLine(`* @param ${variant.param} ${values.join(", ")}`);
+            }
         }
         w.writeLine(`* @returns the output tensor`);
     }
@@ -330,7 +381,8 @@ import { unary, unaryWithAlpha, binary, binaryWithAlpha, reduction } from "./ops
                     w.writeLine(`export function ${name}(input: Tensor, alpha?: number): Tensor {`);
                 }
                 else {
-                    w.writeLine(`export function ${name}(input: Tensor): Tensor {`);
+                    const variantParam = hostVariantParam(opSpec);
+                    w.writeLine(`export function ${name}(input: Tensor${variantParam ? ", " + variantParam : ""}): Tensor {`);
                 }
             }
         };
@@ -352,6 +404,7 @@ import { unary, unaryWithAlpha, binary, binaryWithAlpha, reduction } from "./ops
                 w.writeLine(`return unaryWithAlpha(functions.${funcName}, input, alpha);`);
             }
             else {
+                writeHostVariantSwitch(opSpec, w, (variantName) => `${variantName}(input)`);
                 w.writeLine(`return unary(functions.${funcName}, input);`);
             }
         }

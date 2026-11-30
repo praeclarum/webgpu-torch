@@ -260,6 +260,24 @@ export class DivFunction extends AutoFunction {
         return elementwiseGrad("div", outputGrad, input, other);
     }
 }
+export class ErfFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("erf", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("erf", outputGrad, input);
+    }
+}
 export class ExpFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
@@ -889,6 +907,168 @@ export class XlogyFunction extends AutoFunction {
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
         return elementwiseGrad("xlogy", outputGrad, input, other);
+    }
+}
+export class GeluFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("gelu", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("gelu", outputGrad, input);
+    }
+}
+export class GeluTanhFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("geluTanh", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("geluTanh", outputGrad, input);
+    }
+}
+export class HardsigmoidFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("hardsigmoid", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("hardsigmoid", outputGrad, input);
+    }
+}
+export class HardswishFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("hardswish", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("hardswish", outputGrad, input);
+    }
+}
+export class LogsigmoidFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("logsigmoid", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("logsigmoid", outputGrad, input);
+    }
+}
+export class MishFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("mish", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("mish", outputGrad, input);
+    }
+}
+export class QuickGeluFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("quickGelu", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("quickGelu", outputGrad, input);
+    }
+}
+export class Relu6Function extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("relu6", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("relu6", outputGrad, input);
+    }
+}
+export class SeluFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input] = inputs as [Tensor];
+        return elementwise("selu", input);
+    }
+    static setupContext(
+        ctx: GradientContext,
+        inputs: FunctionInput[],
+        output: Tensor
+    ): void {
+        const [input] = inputs as [Tensor];
+        ctx.saveForBackward(input);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [input] = ctx.savedTensors as [Tensor];
+        return elementwiseGrad("selu", outputGrad, input);
     }
 }
 export class AllFunction extends AutoFunction {
