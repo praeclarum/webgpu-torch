@@ -69,9 +69,6 @@ export class KernelCPU extends Kernel {
             const arg = o.getTypedArray(
                 shaderTypeToDtype(output.shaderType)
             );
-            if (output.zeroed) {
-                arg.fill(0);
-            }
             args.push(arg);
             outputsToReturn.push(o);
         });

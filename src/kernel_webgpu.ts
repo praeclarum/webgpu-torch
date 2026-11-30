@@ -120,11 +120,6 @@ export class KernelWebGPU extends Kernel {
             )
         );
 
-        // Outputs that must start as zeros are cleared before the first dispatch
-        let cleared = this.spec.outputs.some((output) => output.zeroed)
-            ? storageOutputs.filter((_, i) => this.spec.outputs[i].zeroed) as GPUBufferStorage[]
-            : [];
-
         // Get the workgroup counts
         const { workgroups, chunks } = this.getDispatch(env);
         if (chunks !== null) {
@@ -137,14 +132,9 @@ export class KernelWebGPU extends Kernel {
                 this.submit(
                     this.foldedPipeline,
                     this.createBindGroup(storageInputs, params, storageOutputs),
-                    [chunk, 1, 1],
-                    cleared
+                    [chunk, 1, 1]
                 );
-                cleared = [];
                 offset += chunk;
-            }
-            if (cleared.length > 0) {
-                this.clear(cleared);
             }
             return storageOutputs;
         }
@@ -161,7 +151,7 @@ export class KernelWebGPU extends Kernel {
             console.time("kernel " + this.key + " (run #" + runId + ")");
         }
         // Submit before any later param lookup can recycle the params buffer
-        this.submit(this._computePipeline, bindGroup, workgroups, cleared);
+        this.submit(this._computePipeline, bindGroup, workgroups);
         if (timeIt) {
             this._gpuDevice.queue.onSubmittedWorkDone().then(() => {
                 // End performance measurement
@@ -175,26 +165,14 @@ export class KernelWebGPU extends Kernel {
     private submit(
         pipeline: GPUComputePipeline,
         bindGroup: GPUBindGroup,
-        workgroups: WorkgroupCounts,
-        cleared: GPUBufferStorage[] = []
+        workgroups: WorkgroupCounts
     ): void {
         const commandEncoder = this._gpuDevice.createCommandEncoder();
-        for (const storage of cleared) {
-            commandEncoder.clearBuffer(storage.gpuBuffer, storage.byteOffset, storage.byteSize);
-        }
         const passEncoder = commandEncoder.beginComputePass();
         passEncoder.setPipeline(pipeline);
         passEncoder.setBindGroup(0, bindGroup);
         passEncoder.dispatchWorkgroups(workgroups[0], workgroups[1], workgroups[2]);
         passEncoder.end();
-        this._gpuDevice.queue.submit([commandEncoder.finish()]);
-    }
-    /** Zeroes `storages` without a dispatch, for a grid with no workgroups. */
-    private clear(storages: GPUBufferStorage[]): void {
-        const commandEncoder = this._gpuDevice.createCommandEncoder();
-        for (const storage of storages) {
-            commandEncoder.clearBuffer(storage.gpuBuffer, storage.byteOffset, storage.byteSize);
-        }
         this._gpuDevice.queue.submit([commandEncoder.finish()]);
     }
     /**

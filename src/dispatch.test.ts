@@ -1,7 +1,7 @@
 import { Tensor } from "./tensor";
 import { embedding, tensor } from "./ops_artisanal";
 import { sumTo } from "./dispatch_reduce";
-import { indexAdd, scatter } from "./dispatch_index";
+import { indexAdd, prefixSums, scatter } from "./dispatch_index";
 import { KernelNode, ViewNode } from "./graph";
 import { ones, zeros } from "./factories";
 
@@ -316,20 +316,36 @@ test("indexAdd sorts a shared index once, not once per slice element", async () 
     expect(rows.map((row) => row[63])).toEqual([7, 7, 7, 7, 6, 6]);
 });
 
-test("the counting sort scans more keys than one level of blocks holds", async () => {
-    // 1024 * 1024 + 1 keys need three levels of prefix sums.
-    const keys = 1024 * 1024 + 1;
-    const index = int32(Array.from({ length: 20 }, (_, i) => (i * 524287) % keys));
-    const values = tensor(Array.from({ length: 20 }, (_, i) => i + 1));
-    const out = scatter("scatterAdd", zeros([keys]), 0, index, values, { inplace: false });
+test("prefix sums span three levels of blocks", async () => {
+    const n = 1024 * 1024 + 5;
+    const values = tensor({ data: Array.from({ length: n }, (_, i) => (i * 7) % 5), dtype: "uint32" });
+    const sums = (await prefixSums(values).toArrayAsync()) as number[];
+    expect(sums).toHaveLength(n + 1);
+    // From PyTorch's cumsum, with a leading 0.
+    const positions = [0, 1, 1023, 1024, 1025, 2047, 2048, 500000, 1048575, 1048576, n];
+    expect(positions.map((k) => sums[k])).toEqual([0, 0, 2046, 2047, 2050, 4092, 4096, 1000000, 2097150, 2097150, 2097160]);
+});
+
+test("more entries than one workgroup sorts take radix passes", async () => {
+    // 3000 entries and 70000 keys: three 8-bit passes. Checksums from PyTorch.
+    const index = int32(Array.from({ length: 3000 }, (_, i) => (i * 7919) % 70000));
+    const src = tensor(Array.from({ length: 6000 }, (_, i) => (((i * 37) % 101) - 50) / 8)).reshape([3000, 2]);
+    const out = indexAdd(zeros([70000, 2]), 0, index, src, { inplace: false });
+    const values = ((await out.toArrayAsync()) as number[][]).flat();
+    const sum = values.reduce((a, b) => a + b, 0);
+    const weighted = values.reduce((a, v, i) => a + v * ((((i * 37) % 101) / 101) + 0.5), 0);
+    expect(sum).toBeCloseTo(1.25, 3);
+    expect(weighted).toBeCloseTo(-3.9938118811881615, 3);
+});
+
+test("sorting is linear when every entry has the same index", async () => {
+    const n = 50000;
+    const out = scatter("scatterAdd", zeros([3]), 0, zeros([n], "int32"), tensor(Array.from({ length: n }, (_, i) => (((i * 37) % 101) - 50) / 8)), { inplace: false });
     expect(kernelName(out)).toBe("scatter_add_sorted_r1");
-    const data = (await out.toArrayAsync()) as number[];
-    // The nonzero elements and the total, from PyTorch.
-    const expected = [[0, 1], [524260, 20], [524263, 18], [524266, 16], [524269, 14], [524272, 12], [524275, 10], [524278, 8], [524281, 6], [524284, 4], [524287, 2], [1048550, 19], [1048553, 17], [1048556, 15], [1048559, 13], [1048562, 11], [1048565, 9], [1048568, 7], [1048571, 5], [1048574, 3]];
-    expect(data.reduce((a, b) => a + b, 0)).toBe(210);
-    for (const [key, value] of expected) {
-        expect(data[key]).toBe(value);
-    }
+    // From PyTorch.
+    const [first, second, third] = (await out.toArrayAsync()) as number[];
+    expect(first).toBeCloseTo(-10.25, 2);
+    expect([second, third]).toEqual([0, 0]);
 });
 
 test("flip and roll merge dims that move together and copy otherwise", () => {

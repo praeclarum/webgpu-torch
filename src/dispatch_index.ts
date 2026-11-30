@@ -12,7 +12,15 @@ import {
     shapeSize,
     stridedShapeIsNonOverlapping,
 } from "./shape";
-import { gatherRowsWorkgroup, indexKernelName, invalidSlot, scanBlockSize } from "./kernels_artisanal";
+import {
+    gatherRowsWorkgroup,
+    ignoreNothing,
+    indexKernelName,
+    localSortSize,
+    radixBlockSize,
+    radixDigits,
+    scanBlockSize,
+} from "./kernels_artisanal";
 import { elementwise } from "./dispatch_elementwise";
 
 const config = {};
@@ -25,12 +33,9 @@ const minGatherRowSize = gatherRowsWorkgroup[0] / 2;
 /**
  * `scatterAdd` sums each destination's sources by scanning every index
  * entry along the scatter dim when there are at most this many, in one
- * dispatch; beyond that, a counting sort first buckets the entries by
- * destination. Not yet tuned by benchmarks.
+ * dispatch; beyond that, the entries are first sorted by destination.
  */
 const maxLoopEntries = 16;
-/** No index entry equals this, so nothing is ignored. */
-const ignoreNothing = invalidSlot;
 
 function setParams(params: KernelParamsInput, prefix: string, values: readonly number[], from: number = 0): void {
     for (let dim = from; dim < values.length; dim++) {
@@ -159,9 +164,10 @@ export interface ScatterOptions {
  * `"scatterAdd"` is deterministic: each destination element is computed
  * by one invocation that sums its sources in a fixed order, so repeated
  * indices give bitwise-identical results on every run. With few entries
- * along `dim` it scans them all; otherwise a counting sort buckets them by
- * destination first. For an index shared by every position of the other
- * dims, `indexAdd` sorts the entries once rather than once per position.
+ * along `dim` it scans them all; otherwise the entries are sorted by
+ * destination first, in time linear in the entries. For an index shared by
+ * every position of the other dims, `indexAdd` sorts the entries once
+ * rather than once per position.
  */
 export function scatter(
     op: "scatter" | "scatterAdd",
@@ -237,7 +243,7 @@ function scatterAdd(input: Tensor, dim: number, index: Tensor, src: Tensor, inpl
     const rowShape = index.shape.map((size, d) => (d === dim ? 1 : size));
     const keyStrides = withoutDim(defaultStrides(rowShape).map((stride) => stride * dimSize), dim);
     // Entries are `src` offsets, so the sum reads `src` at them directly.
-    const sort = countingSort(index, { shape: index.shape, strides: keyStrides }, src, (index.numel() / entries) * dimSize, dimSize, ignoreIndex);
+    const sort = sortEntries(index, { shape: index.shape, strides: keyStrides }, src, (index.numel() / entries) * dimSize, dimSize, ignoreIndex);
     return accumulate(input, dim, limits, inplace, shape.map(() => 0), { keyStrides, entryStride: 1, src, ...sort });
 }
 
@@ -250,8 +256,8 @@ function scatterAdd(input: Tensor, dim: number, index: Tensor, src: Tensor, inpl
  * `input`'s slice at `index[j]` along `dim`. Entries outside
  * `[0, input.shape[dim])`, or equal to `options.ignoreIndex`, are skipped.
  *
- * Deterministic like `scatter("scatterAdd", ...)`, and the counting sort
- * sorts only the `S` entries, not one copy per slice element.
+ * Deterministic like `scatter("scatterAdd", ...)`, and sorts only the `S`
+ * entries, not one copy per slice element.
  */
 export function indexAdd(input: Tensor, dim: number, index: Tensor, src: Tensor, options: ScatterOptions): Tensor {
     const { inplace } = options;
@@ -286,7 +292,7 @@ export function indexAdd(input: Tensor, dim: number, index: Tensor, src: Tensor,
     // Every slice shares the index, so keys are just index values, and
     // entries are `src` offsets of a slice's elements relative to the slice.
     const zeros = index.shape.map(() => 0);
-    const sort = countingSort(index, { shape: index.shape, strides: zeros }, { shape: index.shape, strides: entryStrides }, shape[dim], shape[dim], ignoreIndex);
+    const sort = sortEntries(index, { shape: index.shape, strides: zeros }, { shape: index.shape, strides: entryStrides }, shape[dim], shape[dim], ignoreIndex);
     return accumulate(input, dim, shape, inplace, srcStrides, { keyStrides: shape.map(() => 0), entryStride: 1, src, ...sort });
 }
 
@@ -364,15 +370,17 @@ function accumulate(
 }
 
 /**
- * Buckets the entries of `index`, one per position, by key in
- * four steps: count the entries of each key (integer atomics), scan the
- * counts into bucket offsets, place each entry in its bucket, then order
- * each bucket by entry value. An entry's key is `index` plus its `key`
- * stride offset, and its value its `entry` stride offset. Entries outside
- * `[0, dimSize)` or equal to `ignoreIndex` are dropped.
- * @returns the bucket offsets, one per key and then the total, and each bucket's entries in order
+ * Sorts the entries of `index`, one per position, by key, keeping entries
+ * with equal keys in flat order, so that the order never depends on
+ * scheduling. An entry's key is `index` plus its `key` stride offset, and
+ * its value its `entry` stride offset; entries outside `[0, dimSize)` or
+ * equal to `ignoreIndex` sort after every key and are dropped. Up to
+ * `localSortSize` entries sort in one workgroup; more take one stable radix
+ * pass per 8 bits of key. Every step costs time linear in the entries,
+ * however often an index repeats.
+ * @returns the offset of each key's entries, then the total, and the sorted entry values
  */
-function countingSort(
+function sortEntries(
     index: Tensor,
     key: StridedShape,
     entry: StridedShape,
@@ -380,24 +388,36 @@ function countingSort(
     dimSize: number,
     ignoreIndex: number
 ): { offsets: Tensor; entries: Tensor } {
-    const entryShape = index.shape;
-    const [walkShape, [indexStrides, keyStrides, entryStrides]] = walk(entryShape, [index, key, entry]);
-    const size = shapeSize(entryShape);
+    const shape = index.shape;
+    const [walkShape, [indexStrides, keyStrides, entryStrides]] = walk(shape, [index, key, entry]);
+    const size = shapeSize(shape);
+    const rank = walkShape.length;
     const params: KernelParamsInput = { size, keyCount, dimSize, ignoreIndex };
     setParams(params, "shape", walkShape, 1);
     setParams(params, "indexStride", indexStrides);
     setParams(params, "keyStride", keyStrides);
-    const rank = walkShape.length;
-    const [counts, slots] = index.runKernel(indexKernelName({ kind: "count", rank }), config, params, [[keyCount], [size]]);
-    const offsets = prefixSums(counts);
     setParams(params, "entryStride", entryStrides);
-    const [placed, keys] = index.runKernel(indexKernelName({ kind: "place", rank }), config, params, [[size], [size]], slots, offsets);
-    const entries = placed.runKernel(indexKernelName({ kind: "rank" }), config, { size, keyCount }, [[size]], keys, offsets)[0];
-    return { offsets, entries };
+    let keys: Tensor;
+    let values: Tensor;
+    if (size <= localSortSize) {
+        [keys, values] = index.runKernel(indexKernelName({ kind: "sortLocal", rank }), config, params, [[size], [size]]);
+    } else {
+        [keys, values] = index.runKernel(indexKernelName({ kind: "sortKeys", rank }), config, params, [[size], [size]]);
+        const blocks = Math.ceil(size / radixBlockSize);
+        // Keys go up to `keyCount`, which marks dropped entries.
+        const bits = 32 - Math.clz32(keyCount);
+        for (let shift = 0; shift < bits; shift += 8) {
+            const pass = { size, blocks, shift };
+            const counts = keys.runKernel(indexKernelName({ kind: "radixHistogram" }), config, pass, [[blocks * radixDigits]])[0];
+            [keys, values] = keys.runKernel(indexKernelName({ kind: "radixScatter" }), config, pass, [[size], [size]], values, prefixSums(counts));
+        }
+    }
+    const offsets = keys.runKernel(indexKernelName({ kind: "bounds" }), config, { size, keyCount }, [[keyCount + 1]])[0];
+    return { offsets, entries: values };
 }
 
-/** The exclusive prefix sums of the `n` `values`, followed by their total: `n + 1` values. */
-function prefixSums(values: Tensor): Tensor {
+/** The exclusive prefix sums of the `n` uint32 `values`, followed by their total: `n + 1` values. */
+export function prefixSums(values: Tensor): Tensor {
     const size = values.numel();
     const blocks = Math.ceil((size + 1) / scanBlockSize);
     const [prefix, sums] = values.runKernel(indexKernelName({ kind: "scan" }), config, { size, blocks }, [[size + 1], [blocks]]);

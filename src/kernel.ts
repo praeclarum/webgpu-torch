@@ -61,20 +61,12 @@ export interface KernelOutputSpec {
     name: string;
     shaderType: ShaderType;
     size: ExprCode;
-    /**
-     * The output is all zeros when the kernel starts, as kernels that
-     * accumulate into it with atomics need. Backends clear the storage
-     * (WebGPU with `clearBuffer`, which is not a dispatch); other outputs
-     * start with whatever a recycled buffer held.
-     */
-    zeroed?: boolean;
 }
 
 export interface KernelOutputCompiledSpec {
     name: string;
     shaderType: ShaderType;
     size: CompiledExpr;
-    zeroed?: boolean;
 }
 
 export interface KernelParamSpec {
@@ -304,7 +296,6 @@ function compileKernelSpec(spec: KernelSpec): KernelCompiledSpec {
                 name: outputSpec.name,
                 shaderType: outputSpec.shaderType,
                 size: compileCode(outputSpec.size),
-                zeroed: outputSpec.zeroed,
             };
         }),
     };
@@ -421,7 +412,8 @@ export function shaderTypeToCode(shaderType: ShaderType): string {
         return shaderType;
     }
     if (shaderType instanceof Array) {
-        return shaderType[0].replace(">", ", " + shaderType[1] + ">");
+        // The length goes before the outermost `>`, as in `array<atomic<u32>, 256>`.
+        return shaderType[0].slice(0, -1) + ", " + shaderType[1] + ">";
     } else {
         throw new Error(`Unknown shader type ${shaderType}`);
     }

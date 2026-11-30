@@ -129,7 +129,7 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 - Stay inside the subset of WGSL that is also valid JavaScript after translation: `var`/`let`, `for`, `if`, arithmetic, array indexing, `parameters.x`. Avoid type annotations, vector constructors and swizzles beyond `global_id.x/y/z` and `local_id.x/y/z`.
 - Numeric suffixes (`1u`, `1f`) are stripped, and `>>` becomes `>>>`.
 - `workgroupBarrier()` / `storageBarrier()` become `yield`; the kernel becomes a generator and all invocations in a workgroup are advanced barrier by barrier. This is how parallel reductions run correctly on CPU.
-- Integer atomics work on outputs bound as `array<atomic<u32>>` or `array<atomic<i32>>`: `atomicAdd(&a[i], v)` (and `Sub`, `Max`, `Min`, `Exchange`, `Load`, `Store`) becomes a shim call `atomicAdd(a, [i], v)`. An output that is accumulated into must be declared `zeroed: true`; buffers are otherwise recycled with old contents. WGSL has no float atomics.
+- Integer atomics work on workgroup variables and outputs typed `array<atomic<u32>>` or `array<atomic<i32>>`: `atomicAdd(&a[i], v)` (and `Sub`, `Max`, `Min`, `Exchange`, `Load`, `Store`) becomes a shim call `atomicAdd(a, [i], v)`. Workgroup memory starts zeroed; kernel outputs start with whatever a recycled buffer held, so storage atomics need `runKernelInplace` on initialized storage. WGSL has no float atomics.
 - The folded variant's prologue declares names starting with `folded`; do not name bindings or body variables that way.
 - The CPU backend exists for debugging and for running tests under Node. It is not meant to be fast.
 
