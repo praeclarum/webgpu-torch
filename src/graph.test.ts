@@ -181,13 +181,15 @@ test("retained nodes are not recycled by later nodes", async () => {
 test("a view keeps its base's storage after the base's last read", async () => {
     const z = tensor([[1, 2], [3, 4]]).mul(1);
     const v = z.t();
-    const u = z.neg();
+    const u = v.t().neg();
     const w = v.mul(u.neg());
+    expect(z.node.node.refCount).toBe(1);
     expect(countAllocations(w)).toBe(3);
+    expect(z.node.node.storageAvailable).toBe(false);
     expect(await w.toArrayAsync()).toEqual([[1, 6], [6, 16]]);
 });
 
-test("a node read by several consumers stays live until the last", async () => {
+test("a multiply-referenced node is retained", async () => {
     const y = tensor([1, 2, 3]).mul(2);
     let z = y.neg();
     for (let i = 0; i < 4; i++) {
