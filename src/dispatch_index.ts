@@ -37,10 +37,11 @@ const minGatherRowSize = gatherRowsWorkgroup[0] / 2;
  * at most `maxLoopEntries` entries, or at most `maxScanEntries` entries and
  * destination elements times entries is at most `maxLoopWork`. The second
  * bound keeps each invocation's loop short: a histogram of millions of
- * entries into a few bins must sort, not run a few very long loops. On CI's Apple GPU, scanning 768
- * entries for each of 1024 × 768 destinations took 13 ms, against 27 ms
- * for atomics and 131 ms sorted, while sorting wins for GPT-2's embedding
- * gradient, which would scan 1024 entries for 50257 × 768 destinations.
+ * entries into a few bins must sort, not run a few very long loops. On
+ * CI's Apple GPU, scanning 768 entries for each of 1024 × 768
+ * destinations took 13 ms against 22 to 105 ms sorted, while sorting wins
+ * for GPT-2's embedding gradient, which would scan 1024 entries for
+ * 50257 × 768 destinations.
  * Tests lower these to cover the sorted path on small tensors.
  */
 export const scatterAddTuning = { maxLoopEntries: 4, maxScanEntries: 1024, maxLoopWork: 2 ** 30 };
