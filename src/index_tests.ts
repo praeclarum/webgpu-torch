@@ -23,4 +23,5 @@ export * from "./shape.test";
 export * from "./storage.test";
 export * from "./tensor.test";
 export * from "./webgpu.test";
+export * from "./workgroups.test";
 export * from "./ops_opgen.test";

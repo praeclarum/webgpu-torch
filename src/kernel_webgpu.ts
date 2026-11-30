@@ -7,8 +7,11 @@ import {
     KernelInputSpec,
     KernelOutputCompiledSpec,
     KernelOutputSpec,
+    KernelParamSpec,
     KernelParamsInput,
     KernelSpec,
+    WorkgroupCounts,
+    getKernelParameters,
     getKernelShaderCode,
     getShaderTypeElementByteSize,
 } from "./kernel";
@@ -19,7 +22,8 @@ export class KernelWebGPU extends Kernel {
     private _gpuDevice: GPUDevice;
     private _bindGroupLayout: GPUBindGroupLayout;
     private _computePipeline: GPUComputePipeline;
-    private _shaderCode: string;
+    private _foldedPipeline: GPUComputePipeline | null = null;
+    private _specSource: KernelSpec;
     private _runId: number = 0;
 
     constructor(spec: KernelSpec, config: KernelConfig, device: Device) {
@@ -59,12 +63,15 @@ export class KernelWebGPU extends Kernel {
         this._bindGroupLayout = gpuDevice.createBindGroupLayout({
             entries: bindGroupLayoutEntries,
         });
-        this._shaderCode = getKernelShaderCode(spec, config, device);
-        const shaderModule = gpuDevice.createShaderModule({
-            code: this._shaderCode,
+        this._computePipeline = this.createPipeline(spec, config, false);
+        this._specSource = spec;
+    }
+    private createPipeline(spec: KernelSpec, config: KernelConfig, folded: boolean): GPUComputePipeline {
+        const shaderModule = this._gpuDevice.createShaderModule({
+            code: getKernelShaderCode(spec, config, this.device, folded),
         });
-        this._computePipeline = gpuDevice.createComputePipeline({
-            layout: gpuDevice.createPipelineLayout({
+        return this._gpuDevice.createComputePipeline({
+            layout: this._gpuDevice.createPipelineLayout({
                 bindGroupLayouts: [this._bindGroupLayout],
             }),
             compute: {
@@ -72,6 +79,13 @@ export class KernelWebGPU extends Kernel {
                 entryPoint: "main",
             },
         });
+    }
+    /** The folded variant, built on first use; see `KernelDispatch`. */
+    private get foldedPipeline(): GPUComputePipeline {
+        if (this._foldedPipeline === null) {
+            this._foldedPipeline = this.createPipeline(this._specSource, this.config, true);
+        }
+        return this._foldedPipeline;
     }
     run(
         inputs: UntypedStorage[],
@@ -106,6 +120,25 @@ export class KernelWebGPU extends Kernel {
             )
         );
 
+        // Get the workgroup counts
+        const { workgroups, chunks } = this.getDispatch(env);
+        if (chunks !== null) {
+            // Submit each chunk before the next params lookup can recycle its buffer
+            let offset = 0;
+            for (const chunk of chunks) {
+                const params = this.getFoldedParamsBuffer(
+                    paramValues.concat(offset, ...workgroups)
+                );
+                this.submit(
+                    this.foldedPipeline,
+                    this.createBindGroup(storageInputs, params, storageOutputs),
+                    [chunk, 1, 1]
+                );
+                offset += chunk;
+            }
+            return storageOutputs;
+        }
+
         // Bind the buffers
         const bindGroup = this.createBindGroup(
             storageInputs,
@@ -113,32 +146,12 @@ export class KernelWebGPU extends Kernel {
             storageOutputs
         );
 
-        // Get the workgroup counts
-        const [workgroupCountX, workgroupCountY, workgroupCountZ] =
-            this.getWorkgroupCounts(env);
-
-        // Start a new command encoder
-        const commandEncoder = this._gpuDevice.createCommandEncoder();
-
-        // Encode the kernel using pass encoder
-        const passEncoder = commandEncoder.beginComputePass();
-        passEncoder.setPipeline(this._computePipeline);
-        passEncoder.setBindGroup(0, bindGroup);
-        passEncoder.dispatchWorkgroups(
-            workgroupCountX,
-            workgroupCountY,
-            workgroupCountZ
-        );
-        passEncoder.end();
-
-        // Submit GPU commands
-        const gpuCommands = commandEncoder.finish();
         // Start performance measurement
         if (timeIt) {
             console.time("kernel " + this.key + " (run #" + runId + ")");
         }
         // Submit before any later param lookup can recycle the params buffer
-        this._gpuDevice.queue.submit([gpuCommands]);
+        this.submit(this._computePipeline, bindGroup, workgroups);
         if (timeIt) {
             this._gpuDevice.queue.onSubmittedWorkDone().then(() => {
                 // End performance measurement
@@ -149,13 +162,31 @@ export class KernelWebGPU extends Kernel {
         // Return the storage output buffers
         return storageOutputs;
     }
+    private submit(
+        pipeline: GPUComputePipeline,
+        bindGroup: GPUBindGroup,
+        workgroups: WorkgroupCounts
+    ): void {
+        const commandEncoder = this._gpuDevice.createCommandEncoder();
+        const passEncoder = commandEncoder.beginComputePass();
+        passEncoder.setPipeline(pipeline);
+        passEncoder.setBindGroup(0, bindGroup);
+        passEncoder.dispatchWorkgroups(workgroups[0], workgroups[1], workgroups[2]);
+        passEncoder.end();
+        this._gpuDevice.queue.submit([commandEncoder.finish()]);
+    }
     /**
      * Parameter buffers keyed by parameter values, bounded per kernel.
      * Evicted buffers are recycled with `queue.writeBuffer`, which is safe
      * because `run` submits every dispatch before the next lookup.
      */
     readonly paramsBufferCache: ParamBufferCache<GPUBuffer> =
-        new ParamBufferCache<GPUBuffer>({
+        this.createParamsBufferCache();
+    /** Parameter buffers of the folded variant, which are larger. */
+    private readonly _foldedParamsBufferCache: ParamBufferCache<GPUBuffer> =
+        this.createParamsBufferCache();
+    private createParamsBufferCache(): ParamBufferCache<GPUBuffer> {
+        return new ParamBufferCache<GPUBuffer>({
             create: (data) => {
                 const buffer = this._gpuDevice.createBuffer({
                     mappedAtCreation: true,
@@ -172,30 +203,16 @@ export class KernelWebGPU extends Kernel {
                 this._gpuDevice.queue.writeBuffer(buffer, 0, data);
             },
         });
+    }
     private getParamsBuffer(paramValues: number[]): GPUBuffer {
         return this.paramsBufferCache.get(paramValues.join(","), () =>
-            this.getParamsData(paramValues)
+            getParamsData(this.spec.parameters, paramValues)
         );
     }
-    private getParamsData(paramValues: number[]): ArrayBuffer {
-        let paramsBufferSize = 0;
-        for (let i = 0; i < this.spec.parameters.length; i++) {
-            const param = this.spec.parameters[i];
-            paramsBufferSize += getShaderTypeElementByteSize(param.shaderType);
-        }
-        const paramsArrayBuffer = new ArrayBuffer(paramsBufferSize);
-        for (let paramDtype of ["u32", "f32"]) {
-            let paramsArray = new (
-                paramDtype === "u32" ? Uint32Array : Float32Array
-            )(paramsArrayBuffer);
-            for (let i = 0; i < this.spec.parameters.length; i++) {
-                const param = this.spec.parameters[i];
-                if (param.shaderType === paramDtype) {
-                    paramsArray[i] = +paramValues[i];
-                }
-            }
-        }
-        return paramsArrayBuffer;
+    private getFoldedParamsBuffer(paramValues: number[]): GPUBuffer {
+        return this._foldedParamsBufferCache.get(paramValues.join(","), () =>
+            getParamsData(getKernelParameters(this.spec, true), paramValues)
+        );
     }
     private getStorageInputBuffer(
         inputSpec: KernelInputSpec,
@@ -296,4 +313,18 @@ export class KernelWebGPU extends Kernel {
         });
         return bindGroup;
     }
+}
+
+function getParamsData(parameters: KernelParamSpec[], paramValues: number[]): ArrayBuffer {
+    let paramsBufferSize = 0;
+    for (const param of parameters) {
+        paramsBufferSize += getShaderTypeElementByteSize(param.shaderType);
+    }
+    const paramsArrayBuffer = new ArrayBuffer(paramsBufferSize);
+    const u32s = new Uint32Array(paramsArrayBuffer);
+    const f32s = new Float32Array(paramsArrayBuffer);
+    for (let i = 0; i < parameters.length; i++) {
+        (parameters[i].shaderType === "u32" ? u32s : f32s)[i] = +paramValues[i];
+    }
+    return paramsArrayBuffer;
 }

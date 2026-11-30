@@ -31,7 +31,24 @@ export abstract class Device {
         return this._type;
     }
     abstract get workgroupMaxSize(): [number, number, number];
-    abstract get workgroupMaxCount(): number;
+    /** The device's limit on workgroups per dispatch dimension. */
+    protected abstract get workgroupMaxCountLimit(): number;
+    private _workgroupMaxCount: number | null = null;
+    /**
+     * Workgroups per dispatch dimension beyond which kernels fold their grid
+     * (see `KernelDispatch`). Defaults to the device's limit and may be
+     * lowered, for example to exercise folding with small tensors.
+     */
+    get workgroupMaxCount(): number {
+        return this._workgroupMaxCount ?? this.workgroupMaxCountLimit;
+    }
+    set workgroupMaxCount(count: number) {
+        const limit = this.workgroupMaxCountLimit;
+        if (!Number.isInteger(count) || count < 1 || count > limit) {
+            throw new Error(`Workgroup max count must be an integer from 1 to ${limit}, got ${count}`);
+        }
+        this._workgroupMaxCount = count;
+    }
     constructor(id: DeviceId, type: DeviceType) {
         this._id = id;
         this._type = type;

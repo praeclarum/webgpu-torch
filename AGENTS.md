@@ -115,6 +115,7 @@ A `KernelSpec` describes one compute shader:
 - **`config`** values are substituted into the shader text as `$$name$$` and form the kernel cache key. Each distinct config compiles a separate pipeline, cached per device. Use config for things that change the shader's shape (dtype, workgroup size, which dimension).
 - **`parameters`** are runtime `u32`/`f32` values passed in a struct and read as `parameters.name`. Use parameters for sizes, strides and scalars so that one compiled pipeline serves all tensor shapes.
 - **`workgroupSize`, `workgroupCount`, output `size`** are expression strings evaluated against config plus parameters. This evaluator supports only `+ - * /` and function calls; results are rounded up.
+- `workgroupCount` may exceed the device's per-dimension limit (`device.workgroupMaxCount`, read from the device; lower it in tests to force this). Such grids are folded into several 1-D dispatches by a shader variant that recovers the logical `global_id`, so bodies never deal with the limit (`foldWorkgroupCounts` in `kernel.ts`).
 - **`shader`** is only the body of `main`. The struct, bindings (inputs, then outputs, then `parameters`) and entry point are generated. `global_id` and `local_id` are declared only if the body mentions them.
 - A dispatch covers more invocations than there are elements, so every body must bounds-check its index and return early. Bodies with barriers mask out-of-range work instead, because every invocation must reach each barrier.
 

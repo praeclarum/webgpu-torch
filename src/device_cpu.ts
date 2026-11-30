@@ -12,7 +12,8 @@ export class DeviceCPU extends Device {
             256,
             64];
     }
-    get workgroupMaxCount(): number {
+    /** CPU kernels run any grid; this is WebGPU's default limit. */
+    protected get workgroupMaxCountLimit(): number {
         return 65535;
     }
     constructor() {

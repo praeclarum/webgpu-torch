@@ -42,7 +42,6 @@ const coalescedThreads = 32;
  */
 const maxOuterThreads = 16;
 const maxChunks = 1024;
-const maxWorkgroupCount = 65535;
 
 /**
  * Reduces `input` with the reduction op named `op` (an op table name) over
@@ -238,9 +237,6 @@ export function planReduction(layout: ReductionLayout): ReductionPlan {
             threads = Math.max(threads, Math.min(coalescedThreads, floorPow2(reduceSize)));
         }
         threads = Math.min(threads, reductionWorkgroupSize);
-    }
-    while (threads > 1 && Math.ceil((outputSize * threads) / reductionWorkgroupSize) > maxWorkgroupCount) {
-        threads /= 2;
     }
     const chunks = Math.min(maxChunks, Math.ceil(parallelism / threads));
     const laneStride = lanesOuter ? reductionWorkgroupSize / threads : 1;

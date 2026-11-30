@@ -140,28 +140,77 @@ export abstract class Kernel {
         return [env, paramValues];
     }
 
-    getWorkgroupCounts(env: EvalEnv): [number, number, number] {
-        const workgroupCountX = Math.ceil(this._spec.workgroupCount[0](env));
-        const workgroupCountY = Math.ceil(this._spec.workgroupCount[1](env));
-        const workgroupCountZ = Math.ceil(this._spec.workgroupCount[2](env));
-        if (workgroupCountX > this.device.workgroupMaxCount) {
-            throw new Error(
-                `Workgroup count X (${workgroupCountX}) exceeds the maximum allowed value (${this.device.workgroupMaxCount})`
-            );
-        }
-        if (workgroupCountY > this.device.workgroupMaxCount) {
-            throw new Error(
-                `Workgroup count Y (${workgroupCountY}) exceeds the maximum allowed value (${this.device.workgroupMaxCount})`
-            );
-        }
-        if (workgroupCountZ > this.device.workgroupMaxCount) {
-            throw new Error(
-                `Workgroup count Z (${workgroupCountZ}) exceeds the maximum allowed value (${this.device.workgroupMaxCount})`
-            );
-        }
-        // console.log("workgroup counts", workgroupCountX, workgroupCountY, workgroupCountZ);
-        return [workgroupCountX, workgroupCountY, workgroupCountZ];
+    /** The workgroup counts the spec asks for, before any folding. */
+    getWorkgroupCounts(env: EvalEnv): WorkgroupCounts {
+        return [
+            Math.ceil(this._spec.workgroupCount[0](env)),
+            Math.ceil(this._spec.workgroupCount[1](env)),
+            Math.ceil(this._spec.workgroupCount[2](env)),
+        ];
     }
+
+    /** How to dispatch the workgroups the spec asks for on this device. */
+    getDispatch(env: EvalEnv): KernelDispatch {
+        const workgroups = this.getWorkgroupCounts(env);
+        return {
+            workgroups,
+            chunks: foldWorkgroupCounts(workgroups, this.device.workgroupMaxCount),
+        };
+    }
+}
+
+export type WorkgroupCounts = [number, number, number];
+
+/**
+ * A kernel's logical grid of `workgroups`, and how to dispatch it. When
+ * `chunks` is null, the grid is dispatched as is. Otherwise it exceeds the
+ * device's per-dimension limit and is folded: its workgroups run in
+ * `x + X * (y + Y * z)` linear order as consecutive 1-D dispatches of `chunks`
+ * workgroups each, and the kernel runs a variant whose prologue recovers the
+ * logical workgroup id from `foldedParameters`.
+ */
+export interface KernelDispatch {
+    workgroups: WorkgroupCounts;
+    chunks: number[] | null;
+}
+
+/**
+ * Parameters appended to a folded kernel's parameters: the linear index of
+ * its chunk's first workgroup, and the logical workgroup counts.
+ */
+export const foldedParameters: KernelParamSpec[] = [
+    { name: "workgroupOffset", shaderType: "u32" },
+    { name: "workgroupCountX", shaderType: "u32" },
+    { name: "workgroupCountY", shaderType: "u32" },
+    { name: "workgroupCountZ", shaderType: "u32" },
+];
+
+/**
+ * The sizes of the 1-D dispatches that run a logical grid of `counts`
+ * workgroups in linear order, or null when every count is within `max` and
+ * the grid runs as is.
+ *
+ * Folding preserves the order in which workgroups run, which matters: a
+ * single dispatch that loops or spreads over a 2-D grid runs workgroups that
+ * are far apart concurrently, which thrashes caches (a transposed elementwise
+ * op ran 75% slower). Chunks are equal-sized so that none is tiny.
+ */
+export function foldWorkgroupCounts(counts: WorkgroupCounts, max: number): number[] | null {
+    const [x, y, z] = counts;
+    if (x <= max && y <= max && z <= max) {
+        return null;
+    }
+    const total = x * y * z;
+    if (total > 0xffffffff) {
+        throw new Error(`Workgroup counts [${counts}] exceed 2^32 workgroups`);
+    }
+    const count = Math.ceil(total / max);
+    const size = Math.ceil(total / count);
+    const chunks: number[] = [];
+    for (let offset = 0; offset < total; offset += size) {
+        chunks.push(Math.min(size, total - offset));
+    }
+    return chunks;
 }
 
 function compileKernelSpec(spec: KernelSpec): KernelCompiledSpec {
@@ -304,17 +353,36 @@ export function shaderTypeToCode(shaderType: ShaderType): string {
     }
 }
 
+/** The kernel's parameters, followed by `foldedParameters` when `folded`. */
+export function getKernelParameters(spec: KernelSpec | KernelCompiledSpec, folded: boolean): KernelParamSpec[] {
+    if (!folded) {
+        return spec.parameters;
+    }
+    for (const p of foldedParameters) {
+        if (spec.parameters.some((q) => q.name === p.name)) {
+            throw new Error(`Kernel "${spec.name}" has a parameter named "${p.name}", which folding reserves`);
+        }
+    }
+    return spec.parameters.concat(foldedParameters);
+}
+
+/**
+ * The WGSL of the kernel. The `folded` variant runs one chunk of a folded
+ * logical grid (see `KernelDispatch`): its prologue recovers the logical
+ * workgroup id and declares `global_id` for the body. Everything the prologue
+ * reads is uniform, so the body may still use barriers.
+ */
 export function getKernelShaderCode(
     spec: KernelSpec,
     config: KernelConfig,
-    device: Device
+    device: Device,
+    folded: boolean = false
 ): string {
     const [configdShader, env] = configShader(spec, config);
 
     let shaderCodeParts: string[] = ["// " + spec.name + " kernel"];
     shaderCodeParts.push(`struct ${spec.name}Parameters {`);
-    for (let i = 0; i < spec.parameters.length; i++) {
-        let parameter = spec.parameters[i];
+    for (const parameter of getKernelParameters(spec, folded)) {
         shaderCodeParts.push(`    ${parameter.name}: ${parameter.shaderType},`);
     }
     shaderCodeParts.push(`}`);
@@ -358,6 +426,35 @@ export function getKernelShaderCode(
     shaderCodeParts.push(
         `@compute @workgroup_size(${workgroupSizeX}, ${workgroupSizeY}, ${workgroupSizeZ})`
     );
+    if (folded) {
+        shaderCodeParts.push(
+            `fn main(`,
+            `    @builtin(workgroup_id) foldedGroupId: vec3u,`,
+            `    @builtin(local_invocation_id) local_id: vec3u`,
+            `    ) {`,
+            `    let countX = parameters.workgroupCountX;`,
+            `    let plane = countX * parameters.workgroupCountY;`,
+            `    let index = parameters.workgroupOffset + foldedGroupId.x;`,
+            // Integer division is slow, so skip it along dimensions of one workgroup.
+            `    var group_id = vec3u(index, 0u, 0u);`,
+            `    if (parameters.workgroupCountZ != 1u) {`,
+            `        group_id.z = index / plane;`,
+            `        group_id.x = index - group_id.z * plane;`,
+            `    }`,
+            `    if (countX == 1u) {`,
+            `        group_id = vec3u(0u, group_id.x, group_id.z);`,
+            `    } else if (parameters.workgroupCountY != 1u) {`,
+            `        let y = group_id.x / countX;`,
+            `        group_id = vec3u(group_id.x - y * countX, y, group_id.z);`,
+            `    }`,
+            `    let global_id = group_id * vec3u(${workgroupSizeX}u, ${workgroupSizeY}u, ${workgroupSizeZ}u) + local_id;`,
+            `    {`,
+            "    " + configdShader,
+            `    }`,
+            "}"
+        );
+        return shaderCodeParts.join("\n");
+    }
     shaderCodeParts.push(`fn main(`);
     let head = "";
     if (configdShader.includes("global_id")) {
