@@ -45,11 +45,13 @@ export function clone(
     if (memoryFormat !== "preserveFormat" && memoryFormat !== "contiguousFormat") {
         throw new Error(`Unsupported clone memory format: ${memoryFormat}`);
     }
-    if (memoryFormat === "contiguousFormat" || input.isContiguous || !stridedShapeIsDense(input)) {
+    const storageSize = shapeSize(input.shape);
+    // Empty tensors count as contiguous whatever their strides, but preserveFormat keeps those strides.
+    const fastPath = memoryFormat === "contiguousFormat" || (storageSize > 0 && input.isContiguous);
+    if (fastPath || !stridedShapeIsDense(input)) {
         return elementwise("copy", input);
     }
-    // A dense permuted layout is copied as flat storage and keeps its strides.
-    const storageSize = shapeSize(input.shape);
+    // Dense permuted and empty layouts are copied as flat storage and keep their strides.
     return elementwise("copy", input.withShape([storageSize], [1])).withShape(input.shape, input.strides);
 }
 

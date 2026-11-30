@@ -66,14 +66,22 @@ test("clone copies logical values and preserves only dense layouts", async () =>
     }
 });
 
+// Strides recorded from PyTorch clone with both memory formats.
 test("clone preserves empty strides or produces contiguous strides", async () => {
-    const input = new Tensor({ data: [], shape: [0, 3], strides: [1, 5] });
-    const preserved = clone(input);
-    const contiguous = clone(input, "contiguousFormat");
-    expect(preserved.strides).toEqual([1, 5]);
-    expect(contiguous.strides).toEqual([3, 1]);
-    expect(await preserved.toArrayAsync()).toEqual([]);
-    expect(await contiguous.toArrayAsync()).toEqual([]);
+    const cases = [
+        { shape: [0, 3], strides: [1, 5], preserved: [1, 5], contiguous: [3, 1] },
+        { shape: [2, 0], strides: [0, 1], preserved: [0, 1], contiguous: [1, 1] },
+        { shape: [2, 0, 3], strides: [0, 9, 1], preserved: [0, 9, 1], contiguous: [3, 3, 1] },
+    ];
+    for (const { shape, strides, preserved, contiguous } of cases) {
+        const input = new Tensor({ data: [], shape, strides });
+        const preservedClone = clone(input);
+        const contiguousClone = clone(input, "contiguousFormat");
+        expect(preservedClone.shape).toEqual(shape);
+        expect(preservedClone.strides).toEqual(preserved);
+        expect(contiguousClone.strides).toEqual(contiguous);
+        expect(await preservedClone.toArrayAsync()).toEqual(await contiguousClone.toArrayAsync());
+    }
 });
 
 test("clone is independent even when an input or clone is mutated before evaluation", async () => {
