@@ -1,6 +1,6 @@
 import type { Device, Deviceish } from "./device";
 import { getDevice } from "./devices";
-import { Shape, Strides, defaultStrides, maxRank, shapeSize } from "./shape";
+import { Shape, Strides, defaultStrides, maxRank, shapeSize, shapesAreEqual } from "./shape";
 import { ones } from "./factories";
 import { ATypedArray, Dtype, getDtype } from "./dtype";
 import {
@@ -251,14 +251,17 @@ export class Tensor extends TensorBase {
         if (this.requiresGrad && isGradEnabled()) {
             throw new Error(`A tensor that requires a gradient cannot be used in an in-place operation`);
         }
-        const nodeRefCount = this._node.node.refCount;
-        const lazy = nodeRefCount > 0;
-        if (lazy) {
-            // Run out of place into a new contiguous node so tensors computed
-            // from the old node keep its value.
+        const owner = this._node.node.storageOwner;
+        const readsOverlap = additionalInputs.some((t) =>
+            t._node.node.storageOwner === owner &&
+            !(shapesAreEqual(t.shape, this.shape) && shapesAreEqual(t.strides, this.strides)));
+        if (owner.pendingReaders > 0 || readsOverlap) {
+            // Run out of place into a new contiguous node so pending kernels
+            // that read the old storage, and overlapping operands, see the
+            // old values.
             const nameWithoutTrailing_ = name.endsWith("_") ? name.slice(0, -1) : name;
             const kernel = this.device.getKernel(nameWithoutTrailing_, config);
-            const inputRefs = [this._node.addRef(), ...additionalInputs.map((t) => t._node.addRef())];
+            const inputRefs = [this._node, ...additionalInputs.map((t) => t._node)];
             const outputSpecs: GraphNodeOutputSpec[] = [{
                 shape: this.shape,
                 dtype: this.dtype,
@@ -290,7 +293,7 @@ export class Tensor extends TensorBase {
         const outputsAreTensors = outputs[0] instanceof Tensor;
         const lazy = true;
         if (lazy) {
-            const inputRefs = [this._node.addRef(), ...additionalInputs.map((t) => t._node.addRef())];
+            const inputRefs = [this._node, ...additionalInputs.map((t) => t._node)];
             const outputSpecs: GraphNodeOutputSpec[] = [];
             for (let i = 0; i < outputs.length; i++) {
                 const output = outputs[i];
