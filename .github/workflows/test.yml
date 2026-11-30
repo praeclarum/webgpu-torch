@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: CPU (Jest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Generated code is up to date
+        run: |
+          npx ts-node ./scripts/codegen.ts
+          git diff --exit-code
+      - name: Jest
+        run: npx jest --coverage=false
+
+  webgpu:
+    name: WebGPU (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Metal, hardware
+            os: macos-latest
+            flags: ""
+          - name: Linux SwiftShader, software
+            os: ubuntu-latest
+            flags: --software
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - name: Build browser test bundle
+        run: npx webpack --config webpack.config.tests.js
+      - name: Run browser tests
+        run: node scripts/browser_tests.js ${{ matrix.flags }}

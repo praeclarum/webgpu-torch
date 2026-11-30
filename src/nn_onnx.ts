@@ -159,8 +159,11 @@ export class ONNXModule extends Module {
             );
         }
         const buffer = await response.arrayBuffer();
-        const model = onnx.ModelProto.decode(new Uint8Array(buffer));
-        return new ONNXModule(model);
+        return ONNXModule.fromBytes(new Uint8Array(buffer));
+    }
+    /** Loads a model from the bytes of an `.onnx` file. */
+    static fromBytes(bytes: Uint8Array): ONNXModule {
+        return new ONNXModule(onnx.ModelProto.decode(bytes));
     }
 }
 

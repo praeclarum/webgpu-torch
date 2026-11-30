@@ -2,8 +2,13 @@ import { ones } from "./factories";
 import { ONNXModule } from "./nn_onnx";
 import { Tensor } from "./tensor";
 
-test("load from url", async () => {
-    const model = await ONNXModule.loadUrlAsync("https://praeclarum.org/webgpu-torch/tests/models/matmul.onnx");
+/** `web/tests/models/matmul.onnx`, inline so that the test needs no network. */
+const matmulModelBase64 =
+    "CAMSDGJhY2tlbmQtdGVzdDpiChEKAWEKAWISAWMiBk1hdE11bBIOdGVzdF9tYXRtdWxfMmRaEwoBYRIOCgwIARIICgIIAwoCCARaEwoBYhIOCgwIARIICgIIBAoCCANiEwoBYxIOCgwIARIICgIIAwoCCANCAhAJ";
+
+test("load from bytes", async () => {
+    const bytes = Uint8Array.from(atob(matmulModelBase64), (c) => c.charCodeAt(0));
+    const model = ONNXModule.fromBytes(bytes);
     expect(model).toBeInstanceOf(ONNXModule);
     const a = ones([2, 3]);
     const b = ones([3, 2]);
