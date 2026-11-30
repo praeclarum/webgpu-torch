@@ -345,3 +345,60 @@ test("Identity returns its input", () => {
     expect(new nn.Identity().forward(input)).toBe(input);
     expect(new nn.Identity(54, { unused: true }).forward(input)).toBe(input);
 });
+
+// Embedding expectations below come from PyTorch.
+
+function embeddingValues(n: number): number[] {
+    return Array.from({ length: n }, (_, i) => (((i * 37) % 101) - 50) / 8);
+}
+
+function embeddingWeights(n: number): number[] {
+    return Array.from({ length: n }, (_, i) => ((i * 53) % 97) / 16 - 3);
+}
+
+async function expectAllClose(actual: Tensor, expected: number[]) {
+    const values = (await actual.toArrayAsync() as any).flat(Infinity) as number[];
+    expect(values).toHaveLength(expected.length);
+    for (let i = 0; i < values.length; i++) {
+        expect(values[i]).toBeCloseTo(expected[i], 4);
+    }
+}
+
+test("Embedding initializes from N(0, 1) with the padding row zeroed", async () => {
+    const embedding = new nn.Embedding(200, 16, { paddingIdx: -3 });
+    expect(embedding.paddingIdx).toBe(197);
+    expect(embedding.weight.shape).toEqual([200, 16]);
+    const rows = await embedding.weight.toArrayAsync() as number[][];
+    expect(rows[197]).toEqual(Array(16).fill(0));
+    const values = rows.filter((_, i) => i !== 197).flat();
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    const variance = values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length;
+    expect(Math.abs(mean)).toBeLessThan(0.1);
+    expect(Math.abs(variance - 1)).toBeLessThan(0.1);
+    expect(new nn.Embedding(4, 2).paddingIdx).toBeNull();
+    expect(() => new nn.Embedding(4, 2, { paddingIdx: 4 })).toThrow("Padding_idx must be within num_embeddings");
+    expect(() => new nn.Embedding(4, 2, { _weight: zeros([2, 4]) })).toThrow("Shape of weight does not match num_embeddings and embedding_dim");
+});
+
+for (const paddingIdx of [3, -2]) {
+    test(`Embedding padding row ${paddingIdx} receives no gradient`, async () => {
+        const embedding = new nn.Embedding(5, 3, { paddingIdx, _weight: tensor(embeddingValues(15)).reshape([5, 3]) });
+        const index = tensor({ data: [[3, 1, 3, 0], [4, 3, 1, 2]], dtype: "int32" });
+        const output = embedding.forward(index);
+        expect(output.shape).toEqual([2, 4, 3]);
+        output.mul(tensor(embeddingWeights(24)).reshape([2, 4, 3])).sum().backward();
+        await expectAllClose(embedding.weight.grad!, [2.5625, -0.1875, -2.9375, 2.9375, -2.5625, 4.0625, -0.125, -2.875, 0.4375, 0.0, 0.0, 0.0, 0.375, -2.375, 0.9375]);
+    });
+}
+
+test("tied Embedding and Linear weights accumulate both gradients", async () => {
+    const head = new nn.Linear(4, 6, false);
+    const embedding = new nn.Embedding(6, 4, { _weight: head.weight });
+    expect(embedding.weight).toBe(head.weight);
+    head.weight.detach().copy_(tensor(embeddingValues(24)).reshape([6, 4]));
+    const index = tensor({ data: [[1, 3, 3], [0, 5, 1]], dtype: "int32" });
+    const logits = head.forward(embedding.forward(index));
+    await expectAllClose(logits, [-20.1875, 33.03125, -25.796875, 32.15625, -15.625, 31.28125, -11.546875, 32.15625, -25.140625, 34.34375, -22.953125, 36.53125, -11.546875, 32.15625, -25.140625, 34.34375, -22.953125, 36.53125, 75.703125, -20.1875, 5.4375, -11.546875, -49.046875, -2.90625, -2.90625, 31.28125, -24.484375, 36.53125, -30.28125, 41.78125, -20.1875, 33.03125, -25.796875, 32.15625, -15.625, 31.28125]);
+    logits.mul(tensor(embeddingWeights(36)).reshape([2, 3, 6])).sum().backward();
+    await expectAllClose(head.weight.grad!, [-17.7109375, -30.1640625, 45.7578125, -55.0703125, 7.0859375, 36.0625, -32.8046875, 33.2578125, -11.984375, -18.6328125, 26.0078125, -13.78125, 18.3125, -14.5, 15.0234375, 12.1953125, 19.3671875, 0.2890625, -3.0078125, 14.2109375, -9.21875, 13.9921875, -22.765625, 9.125]);
+});

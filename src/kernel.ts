@@ -9,7 +9,9 @@ export type ShaderDynamicArrayType =
     | "array<f16>"
     | "array<i32>"
     | "array<u32>"
-    | "array<f32>";
+    | "array<f32>"
+    | "array<atomic<i32>>"
+    | "array<atomic<u32>>";
 
 export type ShaderArrayType =
     | ShaderDynamicArrayType
@@ -338,6 +340,8 @@ export function getShaderTypeElementByteSize(shaderType: ShaderType): number {
         case "array<f32>":
         case "array<i32>":
         case "array<u32>":
+        case "array<atomic<i32>>":
+        case "array<atomic<u32>>":
             return 4;
         case "f16":
         case "array<f16>":
@@ -360,9 +364,11 @@ export function shaderTypeToDtype(shaderType: ShaderType): Dtype {
             return "float32";
         case "i32":
         case "array<i32>":
+        case "array<atomic<i32>>":
             return "int32";
         case "u32":
         case "array<u32>":
+        case "array<atomic<u32>>":
             return "uint32";
         case "u8":
         case "array<u8>":
@@ -406,7 +412,8 @@ export function shaderTypeToCode(shaderType: ShaderType): string {
         return shaderType;
     }
     if (shaderType instanceof Array) {
-        return shaderType[0].replace(">", ", " + shaderType[1] + ">");
+        // The length goes before the outermost `>`, as in `array<atomic<u32>, 256>`.
+        return shaderType[0].slice(0, -1) + ", " + shaderType[1] + ">";
     } else {
         throw new Error(`Unknown shader type ${shaderType}`);
     }
@@ -513,22 +520,23 @@ export function getKernelShaderCode(
             `    @builtin(workgroup_id) foldedGroupId: vec3u,`,
             `    @builtin(local_invocation_id) local_id: vec3u`,
             `    ) {`,
-            `    let countX = parameters.workgroupCountX;`,
-            `    let plane = countX * parameters.workgroupCountY;`,
-            `    let index = parameters.workgroupOffset + foldedGroupId.x;`,
+            // Prologue names start with `folded` so that they never hide a binding.
+            `    let foldedCountX = parameters.workgroupCountX;`,
+            `    let foldedPlane = foldedCountX * parameters.workgroupCountY;`,
+            `    let foldedIndex = parameters.workgroupOffset + foldedGroupId.x;`,
             // Integer division is slow, so skip it along dimensions of one workgroup.
-            `    var group_id = vec3u(index, 0u, 0u);`,
+            `    var foldedGroup = vec3u(foldedIndex, 0u, 0u);`,
             `    if (parameters.workgroupCountZ != 1u) {`,
-            `        group_id.z = index / plane;`,
-            `        group_id.x = index - group_id.z * plane;`,
+            `        foldedGroup.z = foldedIndex / foldedPlane;`,
+            `        foldedGroup.x = foldedIndex - foldedGroup.z * foldedPlane;`,
             `    }`,
-            `    if (countX == 1u) {`,
-            `        group_id = vec3u(0u, group_id.x, group_id.z);`,
+            `    if (foldedCountX == 1u) {`,
+            `        foldedGroup = vec3u(0u, foldedGroup.x, foldedGroup.z);`,
             `    } else if (parameters.workgroupCountY != 1u) {`,
-            `        let y = group_id.x / countX;`,
-            `        group_id = vec3u(group_id.x - y * countX, y, group_id.z);`,
+            `        let foldedY = foldedGroup.x / foldedCountX;`,
+            `        foldedGroup = vec3u(foldedGroup.x - foldedY * foldedCountX, foldedY, foldedGroup.z);`,
             `    }`,
-            `    let global_id = group_id * vec3u(${workgroupSizeX}u, ${workgroupSizeY}u, ${workgroupSizeZ}u) + local_id;`,
+            `    let global_id = foldedGroup * vec3u(${workgroupSizeX}u, ${workgroupSizeY}u, ${workgroupSizeZ}u) + local_id;`,
             `    {`,
             "    " + configdShader,
             `    }`,
@@ -572,6 +580,10 @@ const javaScriptSubstitutions: [RegExp, string][] = [
     ["local_id\\.y", "local_id_y"],
     ["local_id\\.z", "local_id_z"],
     ["workgroupBarrier\\s*\\(\\s*\\)\\s*;", 'yield "workgroupBarrier";'],
+    // An atomic's pointer argument `&a[i]` becomes the array and a
+    // one-element array literal holding the index, `a, [i]`, which the
+    // shims destructure. Brackets inside the index need no matching.
+    ["\\b(atomic[A-Za-z]+)\\s*\\(\\s*&\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\[", "$1($2, ["],
     ["storageBarrier\\s*\\(\\s*\\)\\s*;", 'yield "storageBarrier";'],
 ].map(([regex, replacement]) => [new RegExp(regex, "g"), replacement]);
 
@@ -592,6 +604,15 @@ const javaScriptGlobalFunctions: { [name: string]: string } = {
     f32: "function f32(x) { return x; }",
     i32: "function i32(x) { return Math.floor(x) | 0; }",
     u32: "function u32(x) { return Math.floor(x) >>> 0; }",
+    // Invocations run one at a time, so atomics are plain reads and writes.
+    // Typed arrays wrap stored values like WGSL integers.
+    atomicLoad: "function atomicLoad(a, [i]) { return a[i]; }",
+    atomicStore: "function atomicStore(a, [i], v) { a[i] = v; }",
+    atomicAdd: "function atomicAdd(a, [i], v) { const old = a[i]; a[i] = old + v; return old; }",
+    atomicSub: "function atomicSub(a, [i], v) { const old = a[i]; a[i] = old - v; return old; }",
+    atomicMax: "function atomicMax(a, [i], v) { const old = a[i]; a[i] = Math.max(old, v); return old; }",
+    atomicMin: "function atomicMin(a, [i], v) { const old = a[i]; a[i] = Math.min(old, v); return old; }",
+    atomicExchange: "function atomicExchange(a, [i], v) { const old = a[i]; a[i] = v; return old; }",
 };
 
 const javaScriptTypedArrays: { [shaderType: string]: string } = {
@@ -600,6 +621,8 @@ const javaScriptTypedArrays: { [shaderType: string]: string } = {
     "array<i32>": "Int32Array",
     "array<u32>": "Uint32Array",
     "array<f32>": "Float32Array",
+    "array<atomic<i32>>": "Int32Array",
+    "array<atomic<u32>>": "Uint32Array",
 };
 
 export function getKernelJavaScriptCode(

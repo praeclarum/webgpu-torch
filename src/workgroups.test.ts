@@ -2,6 +2,7 @@ import { getDevice } from "./devices";
 import { foldWorkgroupCounts } from "./kernel";
 import { ones, zeros } from "./factories";
 import { bmm, conv2d, matmul, mm, tensor } from "./ops_artisanal";
+import { scatterAddTuning } from "./dispatch_index";
 import type { Tensor } from "./tensor";
 
 function data(shape: number[]): Tensor {
@@ -137,4 +138,52 @@ test("elementwise op over more than 65535 workgroups", async () => {
     const rows = (await y.toArrayAsync()) as number[][];
     expect(rows[0][0]).toBe(0.5);
     expect(rows[4095][4095]).toBe(0.5);
+});
+
+function indices(shape: number[], mod: number): Tensor {
+    const n = shape.reduce((a, b) => a * b, 1);
+    return tensor({ data: Array.from({ length: n }, (_, i) => (i * 7 + 3) % mod), dtype: "int32" }).reshape(shape);
+}
+
+test("folded gather", async () => {
+    await expectFoldedSame(() => data([37, 29]).t().gather(0, indices([40, 37], 29)));
+});
+
+test("folded row gather and embedding gradient", async () => {
+    await expectFoldedSame(() => data([50, 70]).indexSelect(0, indices([30], 50)));
+    await expectFoldedSame(() => {
+        const weight = tensor({ data: Array.from({ length: 50 * 70 }, (_, i) => i % 13), requiresGrad: true });
+        const looked = weight.reshape([50, 70]).indexSelect(0, indices([30], 50));
+        looked.mul(data([30, 70])).sum().backward();
+        return weight.grad!;
+    });
+});
+
+test("folded flip and roll", async () => {
+    await expectFoldedSame(() => data([37, 29]).flip(1));
+    await expectFoldedSame(() => data([37, 29]).t().roll([3, -2], [0, 1]));
+    await expectFoldedSame(() => data([37, 29]).t().roll(100));
+});
+
+test("folded scatter and scatterAdd", async () => {
+    await expectFoldedSame(() => zeros([40, 29]).scatter(0, indices([1, 29], 40).expand([1, 29]), data([1, 29])));
+    await expectFoldedSame(() => data([37, 29]).scatterAdd(0, indices([10, 29], 37), data([10, 29])));
+    // Sorted, with enough entries for radix passes whose prefix sums span more than three workgroups.
+    const saved = { ...scatterAddTuning };
+    scatterAddTuning.maxLoopEntries = 0;
+    scatterAddTuning.maxLoopWork = 0;
+    try {
+        await expectFoldedSame(() => data([200, 29]).scatterAdd(0, indices([300, 29], 200), data([300, 29])));
+        await expectFoldedSame(() => data([37, 29]).scatterAdd(0, indices([20, 29], 37), data([20, 29])));
+    } finally {
+        Object.assign(scatterAddTuning, saved);
+    }
+});
+
+test("folded repeat, embedding and in-place scatters", async () => {
+    await expectFoldedSame(() => data([37, 29]).t().repeat(2, 3));
+    await expectFoldedSame(() => data([37, 29]).repeatInterleave(2, 0));
+    await expectFoldedSame(() => data([50, 70]).index([], [null, 64]).indexSelect(0, indices([30], 50)));
+    await expectFoldedSame(() => zeros([40, 29]).scatter_(0, indices([1, 29], 40), data([1, 29])));
+    await expectFoldedSame(() => data([37, 29]).t().contiguous().scatterAdd_(1, indices([29, 30], 37), data([29, 30])));
 });

@@ -1,4 +1,4 @@
-import { bindingOffsetParameter, type KernelParamSpec, type KernelSpec } from "./kernel";
+import { bindingOffsetParameter, type KernelInputSpec, type KernelParamSpec, type KernelSpec } from "./kernel";
 import { reductionWorkgroupSize } from "./opgen";
 import { maxRank } from "./shape";
 
@@ -395,6 +395,709 @@ export const kernels: { [name: string]: KernelSpec } = {
 
 for (let batchRank = 0; batchRank <= maxMatmulBatchRank; batchRank++) {
     for (const spec of [...mmTileSizes.map((tile) => mmKernelSpec(tile, batchRank)), mvKernelSpec(batchRank)]) {
+        kernels[spec.name] = spec;
+    }
+}
+
+/*
+ * The index family: kernels in which an output index maps to a computed
+ * input index (`gather`, `flip`, `roll`), or an input index to a computed
+ * output index (`scatter`, `scatterAdd`), plus the sort that makes
+ * `scatterAdd` deterministic. See `dispatch_index.ts`.
+ *
+ * Every variant takes a stride for every dimension of every operand, so
+ * views are read in place. `rank` counts merged dimensions. Index tensors
+ * are bound as `array<i32>`. An index outside its dimension is never used
+ * to address memory: gathers read 0 and scatters skip the element.
+ */
+export type IndexVariant =
+    /** `output[i] = input[i with dim replaced by index[i]]` over `rank` merged dims. */
+    | { kind: "gather"; rank: number }
+    /**
+     * `gather` when the innermost merged dim has index stride 0 and input
+     * stride 1, so each row of the output copies a contiguous input row:
+     * no per-element index math. `rank` counts the outer (row) dims, 0 to 7.
+     */
+    | { kind: "gatherRows"; rank: number }
+    /** Reads each output element from a flipped or rolled coordinate per dim (`flip`, `roll`); `flat` rolls the flattened input instead. */
+    | { kind: "map"; rank: number; flat: boolean }
+    /** Writes `src` (or a scalar `value`) in place at `index` along a dim, over the index's `rank` merged dims. */
+    | { kind: "scatter"; rank: number; scalar: boolean }
+    /**
+     * One invocation per destination element sums its sources in a fixed
+     * order: `loop` scans all of the index entries along the dim; `sorted`
+     * reads its sources from the sorted index entries. `inplace` writes the
+     * destination's storage through its strides.
+     */
+    | { kind: "scatterAdd"; rank: number; sorted: boolean; inplace: boolean }
+    /**
+     * Sorts the (key, value) pairs of up to `localSortSize` index entries
+     * in one workgroup: a bitonic network in shared memory.
+     */
+    | { kind: "sortLocal"; rank: number }
+    /** Computes the (key, value) pair of each index entry, in flat order, for `radixScatter`. */
+    | { kind: "sortKeys"; rank: number }
+    /** Counts each 8-bit digit of the keys in each block of `radixBlockSize` pairs. */
+    | { kind: "radixHistogram" }
+    /** Moves each pair to its digit's place, keeping the order of equal digits: one stable radix pass. */
+    | { kind: "radixScatter" }
+    /** The first position of each key in sorted keys, by binary search. */
+    | { kind: "bounds" }
+    /** Exclusive prefix sum of `size` values, `scanBlockSize` per workgroup, with each block's total. */
+    | { kind: "scan" }
+    /** Adds each block's scanned total to the block's prefix sums. */
+    | { kind: "scanAdd" };
+
+export function indexKernelName(variant: IndexVariant): string {
+    switch (variant.kind) {
+        case "gather":
+            return `gather_r${variant.rank}`;
+        case "gatherRows":
+            return `gather_rows_r${variant.rank}`;
+        case "map":
+            return `index_map${variant.flat ? "_flat" : ""}_r${variant.rank}`;
+        case "scatter":
+            return `scatter${variant.scalar ? "_scalar" : ""}_r${variant.rank}_`;
+        case "scatterAdd":
+            return `scatter_add_${variant.sorted ? "sorted" : "loop"}_r${variant.rank}${variant.inplace ? "_" : ""}`;
+        case "sortLocal":
+            return `scatter_sort_local_r${variant.rank}`;
+        case "sortKeys":
+            return `scatter_sort_keys_r${variant.rank}`;
+        case "radixHistogram":
+            return "radix_histogram";
+        case "radixScatter":
+            return "radix_scatter";
+        case "bounds":
+            return "sort_bounds";
+        case "scan":
+            return "index_scan";
+        case "scanAdd":
+            return "index_scan_add";
+    }
+}
+
+/** Values summed by each workgroup of the scan kernel: 256 invocations of 4 values. */
+export const scanBlockSize = 1024;
+/** Index entries sorted by one `sortLocal` workgroup: 16 KiB of shared memory, the WebGPU minimum. */
+export const localSortSize = 2048;
+/** Pairs moved by each workgroup of a radix pass: 256 invocations of 4 pairs. */
+export const radixBlockSize = 1024;
+/** Values of one radix digit. */
+export const radixDigits = 256;
+/** No index entry equals this, so nothing is ignored. */
+export const ignoreNothing = 0xffffffff;
+/** Invocations of a `gatherRows` workgroup along a row and across rows. */
+export const gatherRowsWorkgroup = [64, 4] as const;
+
+const flatWorkgroup = 256;
+
+function u32Params(names: string[]): KernelParamSpec[] {
+    return names.map((name) => ({ name, shaderType: "u32" }));
+}
+
+/**
+ * Code that splits the flat `index` of a row-major space of `rank` dims
+ * into coordinates named `{prefix}{dim}`, reading `{shape}{dim}` parameters,
+ * which it appends to `parameters`: dims 1 and up, or all with `allShapes`.
+ * @returns the code and each dim's coordinate expression
+ */
+function splitIndexCode(
+    index: string,
+    rank: number,
+    prefix: string,
+    parameters: KernelParamSpec[],
+    allShapes: boolean = false,
+    shape: string = "shape"
+): [string, string[]] {
+    for (let dim = allShapes ? 0 : 1; dim < rank; dim++) {
+        parameters.push({ name: `${shape}${dim}`, shaderType: "u32" });
+    }
+    if (rank <= 1) {
+        return ["", rank === 1 ? [index] : []];
+    }
+    const rest = prefix + "Rest";
+    const lines = [`var ${rest} = ${index};`];
+    const coordinates: string[] = [];
+    for (let dim = rank - 1; dim > 0; dim--) {
+        lines.push(`let ${prefix}${dim} = ${rest} % parameters.${shape}${dim};`);
+        lines.push(`${rest} = u32(${rest} / parameters.${shape}${dim});`);
+        coordinates[dim] = prefix + dim;
+    }
+    coordinates[0] = rest;
+    return [lines.join("\n    "), coordinates];
+}
+
+/**
+ * Declares, for each operand, `variable = base + Σ coordinate * {stride}{dim}`,
+ * appending the stride parameters to `parameters`.
+ */
+function offsetsCode(
+    coordinates: string[],
+    operands: { variable: string; stride: string; base: string }[],
+    parameters: KernelParamSpec[]
+): string {
+    return operands.map(({ variable, stride, base }) => {
+        const terms = [base];
+        coordinates.forEach((coordinate, dim) => {
+            parameters.push({ name: `${stride}${dim}`, shaderType: "u32" });
+            terms.push(`${coordinate} * parameters.${stride}${dim}`);
+        });
+        return `let ${variable} = ${terms.join(" + ")};`;
+    }).join("\n    ");
+}
+
+function bindingBase(binding: string): string {
+    return `parameters.${bindingOffsetParameter(binding)}`;
+}
+
+function gatherKernelSpec(rank: number): KernelSpec {
+    const parameters = u32Params(["size", "dimSize", "dimStride"]);
+    const [split, coordinates] = splitIndexCode("flat", rank, "coordinate", parameters);
+    const offsets = offsetsCode(coordinates, [
+        { variable: "inputIndex", stride: "inputStride", base: bindingBase("input") },
+        { variable: "indexIndex", stride: "indexStride", base: bindingBase("index") },
+    ], parameters);
+    return {
+        name: indexKernelName({ kind: "gather", rank }),
+        config: [],
+        parameters,
+        inputs: [
+            { name: "input", shaderType: "array<f32>" },
+            { name: "index", shaderType: "array<i32>" },
+        ],
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [flatWorkgroup, 1, 1],
+        workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+        shader: `
+    let flat = global_id.x;
+    if (flat >= parameters.size) {
+        return;
+    }
+    ${split}
+    ${offsets}
+    let position = index[indexIndex];
+    var value = 0.0;
+    if (position >= 0 && u32(position) < parameters.dimSize) {
+        value = input[inputIndex + u32(position) * parameters.dimStride];
+    }
+    output[parameters.outputOffset + flat] = value;`,
+    };
+}
+
+function gatherRowsKernelSpec(rank: number): KernelSpec {
+    const parameters = u32Params(["rows", "rowSize", "dimSize", "dimStride"]);
+    const [split, coordinates] = splitIndexCode("row", rank, "coordinate", parameters);
+    const offsets = offsetsCode(coordinates, [
+        { variable: "inputIndex", stride: "inputStride", base: bindingBase("input") },
+        { variable: "indexIndex", stride: "indexStride", base: bindingBase("index") },
+    ], parameters);
+    const [x, y] = gatherRowsWorkgroup;
+    return {
+        name: indexKernelName({ kind: "gatherRows", rank }),
+        config: [],
+        parameters,
+        inputs: [
+            { name: "input", shaderType: "array<f32>" },
+            { name: "index", shaderType: "array<i32>" },
+        ],
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "rows * rowSize" }],
+        workgroupSize: [x, y, 1],
+        workgroupCount: [`rowSize / ${x}`, `rows / ${y}`, 1],
+        shader: `
+    let column = global_id.x;
+    let row = global_id.y;
+    if (column >= parameters.rowSize || row >= parameters.rows) {
+        return;
+    }
+    ${split}
+    ${offsets}
+    let position = index[indexIndex];
+    var value = 0.0;
+    if (position >= 0 && u32(position) < parameters.dimSize) {
+        value = input[inputIndex + u32(position) * parameters.dimStride + column];
+    }
+    output[parameters.outputOffset + row * parameters.rowSize + column] = value;`,
+    };
+}
+
+function indexMapKernelSpec(rank: number, flat: boolean): KernelSpec {
+    const parameters = u32Params(flat ? ["size", "start"] : ["size"]);
+    let source = "flat";
+    let prologue = "";
+    if (flat) {
+        prologue = `
+    let shifted = flat + parameters.start;
+    let source = select(shifted, shifted - parameters.size, shifted >= parameters.size);`;
+        source = "source";
+    }
+    const [split, coordinates] = splitIndexCode(source, rank, "coordinate", parameters, !flat);
+    const mapped: string[] = [];
+    let inputCoordinates = coordinates;
+    if (!flat) {
+        inputCoordinates = coordinates.map((coordinate, dim) => {
+            parameters.push({ name: `start${dim}`, shaderType: "u32" }, { name: `flip${dim}`, shaderType: "u32" });
+            mapped.push(
+                `let moved${dim} = select(${coordinate} + parameters.start${dim}, parameters.start${dim} - ${coordinate}, parameters.flip${dim} == 1u);`,
+                `let mapped${dim} = select(moved${dim}, moved${dim} - parameters.shape${dim}, moved${dim} >= parameters.shape${dim});`
+            );
+            return `mapped${dim}`;
+        });
+    }
+    const offsets = offsetsCode(inputCoordinates, [
+        { variable: "inputIndex", stride: "inputStride", base: bindingBase("input") },
+    ], parameters);
+    return {
+        name: indexKernelName({ kind: "map", rank, flat }),
+        config: [],
+        parameters,
+        inputs: [{ name: "input", shaderType: "array<f32>" }],
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [flatWorkgroup, 1, 1],
+        workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+        shader: `
+    let flat = global_id.x;
+    if (flat >= parameters.size) {
+        return;
+    }${prologue}
+    ${split}
+    ${mapped.join("\n    ")}
+    ${offsets}
+    output[parameters.outputOffset + flat] = input[inputIndex];`,
+    };
+}
+
+function scatterKernelSpec(rank: number, scalar: boolean): KernelSpec {
+    const parameters = u32Params(["size", "dimSize", "dimStride"]);
+    if (scalar) {
+        parameters.push({ name: "value", shaderType: "f32" });
+    }
+    const [split, coordinates] = splitIndexCode("flat", rank, "coordinate", parameters);
+    const operands = [
+        { variable: "indexIndex", stride: "indexStride", base: bindingBase("index") },
+        { variable: "outputIndex", stride: "outputStride", base: bindingBase("output") },
+    ];
+    if (!scalar) {
+        operands.push({ variable: "srcIndex", stride: "srcStride", base: bindingBase("src") });
+    }
+    const offsets = offsetsCode(coordinates, operands, parameters);
+    const inputs: KernelInputSpec[] = [{ name: "index", shaderType: "array<i32>" }];
+    if (!scalar) {
+        inputs.push({ name: "src", shaderType: "array<f32>" });
+    }
+    return {
+        name: indexKernelName({ kind: "scatter", rank, scalar }),
+        config: [],
+        parameters,
+        inputs,
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [flatWorkgroup, 1, 1],
+        workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+        shader: `
+    let flat = global_id.x;
+    if (flat >= parameters.size) {
+        return;
+    }
+    ${split}
+    ${offsets}
+    let position = index[indexIndex];
+    if (position < 0 || u32(position) >= parameters.dimSize) {
+        return;
+    }
+    output[outputIndex + u32(position) * parameters.dimStride] = ${scalar ? "parameters.value" : "src[srcIndex]"};`,
+    };
+}
+
+/**
+ * The destination element at flat index `flat` of the destination's shape
+ * is its source element (or itself, `inplace`) plus every `src` element
+ * scattered to it, summed in a fixed order. Coordinates at or beyond
+ * `limit{dim}` are outside the index, so nothing is scattered there.
+ * `coordinate` is the element's coordinate along the scatter dim.
+ */
+function scatterAddKernelSpec(rank: number, sorted: boolean, inplace: boolean): KernelSpec {
+    const parameters = u32Params(["size", "dimInner", "dimSize"]);
+    parameters.push(...u32Params(sorted ? ["entryStride"] : ["entries", "indexDimStride", "srcDimStride", "ignoreIndex"]));
+    const [split, coordinates] = splitIndexCode("flat", rank, "coordinate", parameters);
+    const valid = coordinates.map((coordinate, dim) => {
+        parameters.push({ name: `limit${dim}`, shaderType: "u32" });
+        return `${coordinate} < parameters.limit${dim}`;
+    });
+    const destination = inplace ? "output" : "input";
+    const operands = [
+        { variable: "destinationIndex", stride: `${destination}Stride`, base: bindingBase(destination) },
+        { variable: "srcIndex", stride: "srcStride", base: bindingBase("src") },
+    ];
+    if (sorted) {
+        operands.push({ variable: "keyIndex", stride: "keyStride", base: "0u" });
+    } else {
+        operands.push({ variable: "indexIndex", stride: "indexStride", base: bindingBase("index") });
+    }
+    const offsets = offsetsCode(coordinates, operands, parameters);
+    const accumulate = sorted
+        ? `let key = keyIndex + coordinate;
+        let end = offsets[parameters.offsetsOffset + key + 1u];
+        for (var e = offsets[parameters.offsetsOffset + key]; e < end; e++) {
+            sum = sum + src[srcIndex + entries[parameters.entriesOffset + e] * parameters.entryStride];
+        }`
+        : `for (var j = 0u; j < parameters.entries; j++) {
+            let position = index[indexIndex + j * parameters.indexDimStride];
+            if (position >= 0 && u32(position) == coordinate && u32(position) != parameters.ignoreIndex) {
+                sum = sum + src[srcIndex + j * parameters.srcDimStride];
+            }
+        }`;
+    const inputs: KernelInputSpec[] = inplace ? [] : [{ name: "input", shaderType: "array<f32>" }];
+    if (sorted) {
+        inputs.push({ name: "offsets", shaderType: "array<u32>" }, { name: "entries", shaderType: "array<u32>" });
+    } else {
+        inputs.push({ name: "index", shaderType: "array<i32>" });
+    }
+    inputs.push({ name: "src", shaderType: "array<f32>" });
+    const write = inplace ? "destinationIndex" : "parameters.outputOffset + flat";
+    return {
+        name: indexKernelName({ kind: "scatterAdd", rank, sorted, inplace }),
+        config: [],
+        parameters,
+        inputs,
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [flatWorkgroup, 1, 1],
+        workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+        shader: `
+    let flat = global_id.x;
+    if (flat >= parameters.size) {
+        return;
+    }
+    ${split}
+    ${offsets}
+    let coordinate = u32(flat / parameters.dimInner) % parameters.dimSize;
+    var sum = ${destination}[destinationIndex];
+    if (${valid.join(" && ")}) {
+        ${accumulate}
+    }
+    output[${write}] = sum;`,
+    };
+}
+
+/**
+ * The key and value of the index entry at flat position `i`: an entry's key
+ * is `keyIndex + index`, where `keyIndex` is its row's first key, and its
+ * value is its `entry` stride offset. Entries outside `[0, dimSize)` or
+ * equal to `ignoreIndex` get key `keyCount`, after every real key.
+ */
+function sortEntryCode(rank: number, parameters: KernelParamSpec[]): string {
+    const [split, coordinates] = splitIndexCode("i", rank, "coordinate", parameters);
+    const offsets = offsetsCode(coordinates, [
+        { variable: "indexIndex", stride: "indexStride", base: bindingBase("index") },
+        { variable: "keyIndex", stride: "keyStride", base: "0u" },
+        { variable: "entry", stride: "entryStride", base: "0u" },
+    ], parameters);
+    return `${split}
+    ${offsets}
+    let position = index[indexIndex];
+    var key = parameters.keyCount;
+    if (position >= 0 && u32(position) < parameters.dimSize && u32(position) != parameters.ignoreIndex) {
+        key = keyIndex + u32(position);
+    }`;
+}
+
+/**
+ * Sorts the (key, value) pairs of all `size` index entries, at most
+ * `localSortSize`, by key then value, in one workgroup: every invocation
+ * loads entries into shared memory, padded with keys past every real one,
+ * then a bitonic network sorts them. The network is fixed, so the result
+ * does not depend on scheduling.
+ */
+function sortLocalKernelSpec(rank: number): KernelSpec {
+    const parameters = u32Params(["size", "keyCount", "dimSize", "ignoreIndex"]);
+    const entry = sortEntryCode(rank, parameters);
+    const n = localSortSize;
+    const threads = flatWorkgroup;
+    return {
+        name: indexKernelName({ kind: "sortLocal", rank }),
+        config: [],
+        parameters,
+        inputs: [{ name: "index", shaderType: "array<i32>" }],
+        outputs: [
+            { name: "keys", shaderType: "array<u32>", size: "size" },
+            { name: "values", shaderType: "array<u32>", size: "size" },
+        ],
+        workgroupVariables: [
+            { name: "sortKeys", shaderType: ["array<u32>", n] },
+            { name: "sortValues", shaderType: ["array<u32>", n] },
+        ],
+        workgroupSize: [threads, 1, 1],
+        workgroupCount: [1, 1, 1],
+        // Barriers must be reached by every invocation, so loops are uniform.
+        shader: `
+    let tid = local_id.x;
+    for (var i = tid; i < ${n}u; i = i + ${threads}u) {
+        var sortKey = parameters.keyCount + 1u;
+        var sortValue = 0u;
+        if (i < parameters.size) {
+            ${entry}
+            sortKey = key;
+            sortValue = entry;
+        }
+        sortKeys[i] = sortKey;
+        sortValues[i] = sortValue;
+    }
+    workgroupBarrier();
+    for (var span = 2u; span <= ${n}u; span = span * 2u) {
+        for (var gap = u32(span / 2u); gap > 0u; gap = u32(gap / 2u)) {
+            for (var t = tid; t < ${n / 2}u; t = t + ${threads}u) {
+                let first = 2u * gap * u32(t / gap) + t % gap;
+                let second = first + gap;
+                let firstKey = sortKeys[first];
+                let secondKey = sortKeys[second];
+                let firstValue = sortValues[first];
+                let secondValue = sortValues[second];
+                let greater = firstKey > secondKey || (firstKey == secondKey && firstValue > secondValue);
+                if (greater == ((first & span) == 0u)) {
+                    sortKeys[first] = secondKey;
+                    sortKeys[second] = firstKey;
+                    sortValues[first] = secondValue;
+                    sortValues[second] = firstValue;
+                }
+            }
+            workgroupBarrier();
+        }
+    }
+    for (var i = tid; i < parameters.size; i = i + ${threads}u) {
+        keys[parameters.keysOffset + i] = sortKeys[i];
+        values[parameters.valuesOffset + i] = sortValues[i];
+    }`,
+    };
+}
+
+/** The (key, value) pair of each index entry, in flat order. */
+function sortKeysKernelSpec(rank: number): KernelSpec {
+    const parameters = u32Params(["size", "keyCount", "dimSize", "ignoreIndex"]);
+    const entry = sortEntryCode(rank, parameters);
+    return {
+        name: indexKernelName({ kind: "sortKeys", rank }),
+        config: [],
+        parameters,
+        inputs: [{ name: "index", shaderType: "array<i32>" }],
+        outputs: [
+            { name: "keys", shaderType: "array<u32>", size: "size" },
+            { name: "values", shaderType: "array<u32>", size: "size" },
+        ],
+        workgroupSize: [flatWorkgroup, 1, 1],
+        workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+        shader: `
+    let i = global_id.x;
+    if (i >= parameters.size) {
+        return;
+    }
+    ${entry}
+    keys[parameters.keysOffset + i] = key;
+    values[parameters.valuesOffset + i] = entry;`,
+    };
+}
+
+/** Code that sets `block`, and `digit{k}` to the digit of each of an invocation's 4 pairs, or `radixDigits` past the end. */
+const radixDigitsCode = `
+    let tid = local_id.x;
+    let block = u32(global_id.x / ${flatWorkgroup}u);
+    let first = block * ${radixBlockSize}u + tid * 4u;
+    var digit0 = ${radixDigits}u;
+    var digit1 = ${radixDigits}u;
+    var digit2 = ${radixDigits}u;
+    var digit3 = ${radixDigits}u;
+    if (first < parameters.size) { digit0 = (keys[parameters.keysOffset + first] >> parameters.shift) & 255u; }
+    if (first + 1u < parameters.size) { digit1 = (keys[parameters.keysOffset + first + 1u] >> parameters.shift) & 255u; }
+    if (first + 2u < parameters.size) { digit2 = (keys[parameters.keysOffset + first + 2u] >> parameters.shift) & 255u; }
+    if (first + 3u < parameters.size) { digit3 = (keys[parameters.keysOffset + first + 3u] >> parameters.shift) & 255u; }`;
+
+/**
+ * The count of each digit in each block of `radixBlockSize` keys, digit
+ * major: `counts[digit * blocks + block]`. Counted with workgroup atomics,
+ * whose order does not change a count.
+ */
+const radixHistogramKernelSpec: KernelSpec = {
+    name: indexKernelName({ kind: "radixHistogram" }),
+    config: [],
+    parameters: u32Params(["size", "blocks", "shift"]),
+    inputs: [{ name: "keys", shaderType: "array<u32>" }],
+    outputs: [{ name: "counts", shaderType: "array<u32>", size: `blocks * ${radixDigits}` }],
+    workgroupVariables: [{ name: "histogram", shaderType: ["array<atomic<u32>>", radixDigits] }],
+    workgroupSize: [flatWorkgroup, 1, 1],
+    workgroupCount: ["blocks", 1, 1],
+    shader: `${radixDigitsCode}
+    if (digit0 < ${radixDigits}u) { atomicAdd(&histogram[digit0], 1u); }
+    if (digit1 < ${radixDigits}u) { atomicAdd(&histogram[digit1], 1u); }
+    if (digit2 < ${radixDigits}u) { atomicAdd(&histogram[digit2], 1u); }
+    if (digit3 < ${radixDigits}u) { atomicAdd(&histogram[digit3], 1u); }
+    workgroupBarrier();
+    counts[parameters.countsOffset + tid * parameters.blocks + block] = atomicLoad(&histogram[tid]);`,
+};
+
+/**
+ * One stable radix pass: each pair moves to the start of its digit's
+ * pairs in its block (from the scanned histogram) plus the number of pairs
+ * before it in the block with the same digit, so equal digits keep their
+ * order and the result does not depend on scheduling.
+ */
+const radixScatterKernelSpec: KernelSpec = {
+    name: indexKernelName({ kind: "radixScatter" }),
+    config: [],
+    parameters: u32Params(["size", "blocks", "shift"]),
+    inputs: [
+        { name: "keys", shaderType: "array<u32>" },
+        { name: "values", shaderType: "array<u32>" },
+        { name: "offsets", shaderType: "array<u32>" },
+    ],
+    outputs: [
+        { name: "sortedKeys", shaderType: "array<u32>", size: "size" },
+        { name: "sortedValues", shaderType: "array<u32>", size: "size" },
+    ],
+    workgroupVariables: [{ name: "blockDigits", shaderType: ["array<u32>", radixBlockSize] }],
+    workgroupSize: [flatWorkgroup, 1, 1],
+    workgroupCount: ["blocks", 1, 1],
+    shader: `${radixDigitsCode}
+    let start = tid * 4u;
+    blockDigits[start] = digit0;
+    blockDigits[start + 1u] = digit1;
+    blockDigits[start + 2u] = digit2;
+    blockDigits[start + 3u] = digit3;
+    workgroupBarrier();
+    for (var k = 0u; k < 4u; k++) {
+        let digit = blockDigits[start + k];
+        if (digit < ${radixDigits}u) {
+            var before = 0u;
+            for (var other = 0u; other < start + k; other++) {
+                if (blockDigits[other] == digit) {
+                    before++;
+                }
+            }
+            let i = first + k;
+            let destination = offsets[parameters.offsetsOffset + digit * parameters.blocks + block] + before;
+            sortedKeys[parameters.sortedKeysOffset + destination] = keys[parameters.keysOffset + i];
+            sortedValues[parameters.sortedValuesOffset + destination] = values[parameters.valuesOffset + i];
+        }
+    }`,
+};
+
+/** `offsets[key]` is the first position of `key` in the `size` sorted keys, for keys 0 to `keyCount`. */
+const boundsKernelSpec: KernelSpec = {
+    name: indexKernelName({ kind: "bounds" }),
+    config: [],
+    parameters: u32Params(["size", "keyCount"]),
+    inputs: [{ name: "keys", shaderType: "array<u32>" }],
+    outputs: [{ name: "offsets", shaderType: "array<u32>", size: "keyCount + 1" }],
+    workgroupSize: [flatWorkgroup, 1, 1],
+    workgroupCount: [`(keyCount + 1) / ${flatWorkgroup}`, 1, 1],
+    shader: `
+    let key = global_id.x;
+    if (key > parameters.keyCount) {
+        return;
+    }
+    var low = 0u;
+    var high = parameters.size;
+    while (low < high) {
+        let middle = u32((low + high) / 2u);
+        if (keys[parameters.keysOffset + middle] < key) {
+            low = middle + 1u;
+        } else {
+            high = middle;
+        }
+    }
+    offsets[parameters.offsetsOffset + key] = low;`,
+};
+
+/**
+ * Exclusive prefix sums of the `size` values, followed by their total: each
+ * workgroup scans `scanBlockSize` values (4 per invocation, then across
+ * invocations in shared memory) and writes the block's total to `sums`.
+ */
+const scanKernelSpec: KernelSpec = {
+    name: indexKernelName({ kind: "scan" }),
+    config: [],
+    parameters: u32Params(["size", "blocks"]),
+    inputs: [{ name: "values", shaderType: "array<u32>" }],
+    outputs: [
+        { name: "prefix", shaderType: "array<u32>", size: "size + 1" },
+        { name: "sums", shaderType: "array<u32>", size: "blocks" },
+    ],
+    workgroupVariables: [{ name: "scratch", shaderType: ["array<u32>", flatWorkgroup] }],
+    workgroupSize: [flatWorkgroup, 1, 1],
+    workgroupCount: ["blocks", 1, 1],
+    // Barriers must be reached by every invocation, so out-of-range values
+    // are read as 0 rather than returning early.
+    shader: `
+    let tid = local_id.x;
+    let block = u32(global_id.x / ${flatWorkgroup}u);
+    let first = block * ${scanBlockSize}u + tid * 4u;
+    var v0 = 0u;
+    var v1 = 0u;
+    var v2 = 0u;
+    var v3 = 0u;
+    if (first < parameters.size) { v0 = values[parameters.valuesOffset + first]; }
+    if (first + 1u < parameters.size) { v1 = values[parameters.valuesOffset + first + 1u]; }
+    if (first + 2u < parameters.size) { v2 = values[parameters.valuesOffset + first + 2u]; }
+    if (first + 3u < parameters.size) { v3 = values[parameters.valuesOffset + first + 3u]; }
+    let total = v0 + v1 + v2 + v3;
+    scratch[tid] = total;
+    workgroupBarrier();
+    for (var span = 1u; span < ${flatWorkgroup}u; span = span * 2u) {
+        var add = 0u;
+        if (tid >= span) {
+            add = scratch[tid - span];
+        }
+        workgroupBarrier();
+        scratch[tid] = scratch[tid] + add;
+        workgroupBarrier();
+    }
+    let exclusive = scratch[tid] - total;
+    let count = parameters.size + 1u;
+    if (first < count) { prefix[parameters.prefixOffset + first] = exclusive; }
+    if (first + 1u < count) { prefix[parameters.prefixOffset + first + 1u] = exclusive + v0; }
+    if (first + 2u < count) { prefix[parameters.prefixOffset + first + 2u] = exclusive + v0 + v1; }
+    if (first + 3u < count) { prefix[parameters.prefixOffset + first + 3u] = exclusive + v0 + v1 + v2; }
+    if (tid == ${flatWorkgroup - 1}u) {
+        sums[parameters.sumsOffset + block] = scratch[tid];
+    }`,
+};
+
+const scanAddKernelSpec: KernelSpec = {
+    name: indexKernelName({ kind: "scanAdd" }),
+    config: [],
+    parameters: u32Params(["size"]),
+    inputs: [
+        { name: "prefix", shaderType: "array<u32>" },
+        { name: "sums", shaderType: "array<u32>" },
+    ],
+    outputs: [{ name: "output", shaderType: "array<u32>", size: "size" }],
+    workgroupSize: [flatWorkgroup, 1, 1],
+    workgroupCount: [`size / ${flatWorkgroup}`, 1, 1],
+    shader: `
+    let i = global_id.x;
+    if (i >= parameters.size) {
+        return;
+    }
+    output[parameters.outputOffset + i] = prefix[parameters.prefixOffset + i] + sums[parameters.sumsOffset + u32(i / ${scanBlockSize}u)];`,
+};
+
+for (const spec of [scanKernelSpec, scanAddKernelSpec, radixHistogramKernelSpec, radixScatterKernelSpec, boundsKernelSpec]) {
+    kernels[spec.name] = spec;
+}
+for (let rank = 1; rank <= maxRank; rank++) {
+    const specs = [
+        gatherKernelSpec(rank),
+        gatherRowsKernelSpec(rank - 1),
+        indexMapKernelSpec(rank, false),
+        indexMapKernelSpec(rank, true),
+        scatterKernelSpec(rank, false),
+        scatterKernelSpec(rank, true),
+        sortLocalKernelSpec(rank),
+        sortKeysKernelSpec(rank),
+    ];
+    for (const sorted of [false, true]) {
+        for (const inplace of [false, true]) {
+            specs.push(scatterAddKernelSpec(rank, sorted, inplace));
+        }
+    }
+    for (const spec of specs) {
         kernels[spec.name] = spec;
     }
 }

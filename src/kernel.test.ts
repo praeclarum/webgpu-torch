@@ -1,6 +1,6 @@
 import { tensor } from "./ops_artisanal";
 import { registry } from "./kernels";
-import { bindingOffsetParameter } from "./kernel";
+import { bindingOffsetParameter, getKernelJavaScriptCode } from "./kernel";
 
 test("cpu abs value with grad", async () => {
     const x = tensor({data:[[-1, 2, -3], [4, -5, 6]], requiresGrad:true, device: "cpu"});
@@ -99,5 +99,68 @@ test("binding offset parameters are reserved", () => {
         expect(() => tensor([1]).runKernel(name, {}, { outputOffset: 0 }, [[1]])).toThrow("which is reserved");
     } finally {
         delete registry[name];
+    }
+});
+
+test("atomics translate to JavaScript on workgroup and storage memory", async () => {
+    const workgroupName = "test_workgroup_atomics";
+    const storageName = "test_storage_atomics";
+    registry[workgroupName] = {
+        name: workgroupName,
+        config: [],
+        parameters: [{ name: "size", shaderType: "u32" }],
+        inputs: [{ name: "index", shaderType: "array<i32>" }],
+        outputs: [{ name: "output", shaderType: "array<u32>", size: "4" }],
+        workgroupVariables: [{ name: "histogram", shaderType: ["array<atomic<u32>>", 4] }],
+        workgroupSize: [8, 1, 1],
+        workgroupCount: [1, 1, 1],
+        shader: `
+    let i = local_id.x;
+    if (i < parameters.size) {
+        atomicAdd(&histogram[u32(index[parameters.indexOffset + i])], 1u);
+        atomicSub(&histogram[3u], 1u);
+    }
+    workgroupBarrier();
+    if (i < 4u) {
+        output[parameters.outputOffset + i] = atomicLoad(&histogram[i]);
+    }`,
+    };
+    registry[storageName] = {
+        name: storageName,
+        config: [],
+        parameters: [{ name: "size", shaderType: "u32" }],
+        inputs: [{ name: "index", shaderType: "array<i32>" }],
+        outputs: [{ name: "counts", shaderType: "array<atomic<i32>>", size: "4" }],
+        workgroupSize: [4, 1, 1],
+        workgroupCount: ["size / 4", 1, 1],
+        shader: `
+    let i = global_id.x;
+    if (i >= parameters.size) {
+        return;
+    }
+    let value = index[parameters.indexOffset + i];
+    atomicAdd(&counts[parameters.countsOffset + u32(value)], 1);
+    atomicMax(&counts[parameters.countsOffset + 2u], value * 10);
+    atomicMin(&counts[parameters.countsOffset + 3u], -value);
+    if (value == 2) {
+        atomicStore(&counts[parameters.countsOffset + 2u], 7 + atomicExchange(&counts[parameters.countsOffset + 2u], 0) * 0);
+    }`,
+    };
+    try {
+        const javaScript = getKernelJavaScriptCode(registry[workgroupName], []);
+        expect(javaScript.includes("atomicAdd(histogram, [u32(index[parameters.indexOffset + i])], 1)")).toBe(true);
+        expect(javaScript.includes("atomicLoad(histogram, [i])")).toBe(true);
+        const index = tensor({ data: [1, 0, 1, 2, 1], dtype: "int32" });
+        const histogram = index.runKernel(workgroupName, {}, { size: 5 }, [[4]])[0];
+        expect(await histogram.toArrayAsync()).toEqual([1, 3, 1, 2 ** 32 - 5]);
+        // Storage atomics need storage that starts as zeros, so they run in place.
+        const counts = tensor({ data: [0, 0, 0, 0], dtype: "int32" });
+        counts.runKernelInplace(storageName, {}, { size: 4 }, index.narrow(0, 0, 4));
+        const [zeros, ones] = (await counts.toArrayAsync()) as number[];
+        expect([zeros, ones]).toEqual([1, 2]);
+        expect(await counts.narrow(0, 3, 1).toArrayAsync()).toEqual([-2]);
+    } finally {
+        delete registry[workgroupName];
+        delete registry[storageName];
     }
 });
