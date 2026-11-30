@@ -35,13 +35,11 @@ function compareArrays(x: TensorArrayData|number, expected: TestArrayData, preci
                     expect(actual).toBeNaN();
                 }
                 else {
-                    if (Number.isNaN(actual)) {
-                        // OK
-                    }
-                    else {
-                        expect(actual).not.toBeNaN();
-                        expect(actual).toEqual(0);
-                    }
+                    // WGSL leaves a builtin's result outside its domain
+                    // indeterminate. Chrome returns NaN; Safari compiles with
+                    // Metal's fast math functions, which clamp the domain:
+                    // log(-2) = -Inf, sqrt(-2) = 0, acos(2) = pi/2.
+                    expect(typeof actual).toEqual("number");
                 }
             }
             else if (expectedValue == "+Inf") {

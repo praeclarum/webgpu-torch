@@ -160,7 +160,7 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 
 - `initWebGPUAsync()` must be awaited once before WebGPU tensors can exist. After that, `getDevice()` with no argument returns the WebGPU device; before it (or where WebGPU is absent) it returns the CPU device.
 - The API is synchronous except for reading data back: `toArrayAsync()` and `storage.toTypedArrayAsync()`. Do not add async to op signatures.
-- WGSL implementations may replace NaN and infinities with 0. The comparison helpers in `ops_opgen_test_support.ts` are device-aware for this reason; extend them rather than special-casing individual tests.
+- WGSL leaves a builtin's result outside its domain indeterminate, so where PyTorch gives NaN the GPU value depends on the browser: Chrome returns NaN, while Safari compiles with Metal's fast math functions, which clamp the domain (`log(-2)` is `-Inf`, `sqrt(-2)` is `0`, `acos(2)` is `π/2`). Infinities may be replaced with 0. The comparison helpers in `ops_opgen_test_support.ts` are device-aware for this reason; extend them rather than special-casing individual tests.
 
 ## Conventions
 
@@ -175,7 +175,7 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 Tests are `src/*.test.ts`, next to the code. The same files run in two places:
 
 1. **Jest** (`ts-jest`, `jsdom`). There is no `navigator.gpu`, so everything runs on the CPU device through the WGSL-to-JS translation.
-2. **A browser**, on the real GPU. `scripts/testgen.ts` regenerates `src/index_tests.ts` to re-export every test file, `webpack.config.tests.js` bundles it to `web/tests/tests.js`, and `web/tests/testfw.js` supplies `test` and `expect`. CI (`.github/workflows/test.yml`) runs both: Jest on Linux, and the browser suite on a macOS runner's Metal adapter.
+2. **A browser**, on the real GPU. `scripts/testgen.ts` regenerates `src/index_tests.ts` to re-export every test file, `webpack.config.tests.js` bundles it to `web/tests/tests.js`, and `web/tests/testfw.js` supplies `test` and `expect`. CI (`.github/workflows/test.yml`) runs both: Jest on Linux, and the browser suite in Chrome on a macOS runner's Metal adapter. Safari is not covered by CI; to check it, build the bundle, serve `web/` over HTTP and open `tests/index.html`.
 
 Because of the second runner, test files must:
 
