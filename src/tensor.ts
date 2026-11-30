@@ -878,12 +878,12 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = atan2(input, other)
+    * output = input == 0.0 && other == 0.0 ? 0.0 : atan2(input, other)
     * ```
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad * other / (input * input + other * other); otherGrad = -outputGrad * input / (input * input + other * other)
+    * var denom = input * input + other * other; inputGrad = denom == 0.0 ? 0.0 : outputGrad * other / denom; otherGrad = denom == 0.0 ? 0.0 : -outputGrad * input / denom
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -897,12 +897,12 @@ export class Tensor extends TensorBase {
     *
     * Calculates:
     * ```js
-    * output = atan2(input, other)
+    * output = input == 0.0 && other == 0.0 ? 0.0 : atan2(input, other)
     * ```
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad * other / (input * input + other * other); otherGrad = -outputGrad * input / (input * input + other * other)
+    * var denom = input * input + other * other; inputGrad = denom == 0.0 ? 0.0 : outputGrad * other / denom; otherGrad = denom == 0.0 ? 0.0 : -outputGrad * input / denom
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -914,12 +914,12 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = atan2(input, other)
+    * output = input == 0.0 && other == 0.0 ? 0.0 : atan2(input, other)
     * ```
     *
     * Gradient:
     * ```js
-    * inputGrad = outputGrad * other / (input * input + other * other); otherGrad = -outputGrad * input / (input * input + other * other)
+    * var denom = input * input + other * other; inputGrad = denom == 0.0 ? 0.0 : outputGrad * other / denom; otherGrad = denom == 0.0 ? 0.0 : -outputGrad * input / denom
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -1767,15 +1767,15 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = input >= 0 || fract(other) != 0 ? pow(input, other) :
+    * output = other == 0.0 ? 1.0 : input >= 0 || fract(other) != 0 ? pow(input, other) :
             pow(-input, other) * ((i32(other) & 1) != 0 ? -1f : 1f)
     * ```
     *
     * Gradient:
     * ```js
-    * inputGrad = input >= 0 || fract(other) != 0 ? outputGrad * other * pow(input, other - 1.0) :
+    * inputGrad = other == 0.0 ? 0.0 : input >= 0 || fract(other) != 0 ? outputGrad * other * (other == 1.0 ? 1.0 : pow(input, other - 1.0)) :
             outputGrad * other * pow(-input, other - 1) * ((i32(other - 1) & 1) != 0 ? -1f : 1f);
-        otherGrad = outputGrad * pow(input, other) * log(input)
+        otherGrad = input == 0.0 && other >= 0.0 ? 0.0 : outputGrad * pow(input, other) * log(input)
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -1787,15 +1787,15 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = input >= 0 || fract(other) != 0 ? pow(input, other) :
+    * output = other == 0.0 ? 1.0 : input >= 0 || fract(other) != 0 ? pow(input, other) :
             pow(-input, other) * ((i32(other) & 1) != 0 ? -1f : 1f)
     * ```
     *
     * Gradient:
     * ```js
-    * inputGrad = input >= 0 || fract(other) != 0 ? outputGrad * other * pow(input, other - 1.0) :
+    * inputGrad = other == 0.0 ? 0.0 : input >= 0 || fract(other) != 0 ? outputGrad * other * (other == 1.0 ? 1.0 : pow(input, other - 1.0)) :
             outputGrad * other * pow(-input, other - 1) * ((i32(other - 1) & 1) != 0 ? -1f : 1f);
-        otherGrad = outputGrad * pow(input, other) * log(input)
+        otherGrad = input == 0.0 && other >= 0.0 ? 0.0 : outputGrad * pow(input, other) * log(input)
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -2464,7 +2464,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = input == 0.0 ? 0.0 : outputGrad * log(other); otherGrad = input == 0.0 ? 0.0 : outputGrad * (input / other);
+    * inputGrad = input == 0.0 && other <= 0.0 ? 0.0 : outputGrad * log(other); otherGrad = outputGrad * input / other;
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
@@ -2481,7 +2481,7 @@ export class Tensor extends TensorBase {
     *
     * Gradient:
     * ```js
-    * inputGrad = input == 0.0 ? 0.0 : outputGrad * log(other); otherGrad = input == 0.0 ? 0.0 : outputGrad * (input / other);
+    * inputGrad = input == 0.0 && other <= 0.0 ? 0.0 : outputGrad * log(other); otherGrad = outputGrad * input / other;
     * ```
     *
     * @param other the other tensor whose shape is broadcastable with the input tensor
