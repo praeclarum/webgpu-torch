@@ -14,7 +14,7 @@ test("kernel bindings allow integer indices but reject mismatched inputs and out
     registry[name] = {
         name,
         config: [],
-        parameters: [],
+        parameters: [{ name: "size", shaderType: "u32" }],
         inputs: [
             { name: "input", shaderType: "array<f32>" },
             { name: "index", shaderType: "array<i32>" },
@@ -22,16 +22,16 @@ test("kernel bindings allow integer indices but reject mismatched inputs and out
         outputs: [{ name: "output", shaderType: "array<f32>", size: "1" }],
         workgroupSize: [1, 1, 1],
         workgroupCount: [1, 1, 1],
-        shader: "output[0] = input[u32(index[0])];",
+        shader: "if (global_id.x >= parameters.size) { return; } output[0] = input[u32(index[0])];",
     };
     try {
         const values = tensor([5, 9]);
         const index = tensor({ data: [1], dtype: "int32" });
-        expect(await values.runKernel(name, {}, {}, [[1]], index)[0].toArrayAsync()).toEqual([9]);
-        expect(() => values.runKernel(name, {}, {}, [[1]], tensor([1]))).toThrow(
+        expect(await values.runKernel(name, {}, { size: 1 }, [[1]], index)[0].toArrayAsync()).toEqual([9]);
+        expect(() => values.runKernel(name, {}, { size: 1 }, [[1]], tensor([1]))).toThrow(
             `${name}: dtype float32 is not supported; only int32`
         );
-        expect(() => values.runKernel(name, {}, {}, [index], index)).toThrow(
+        expect(() => values.runKernel(name, {}, { size: 1 }, [index], index)).toThrow(
             `${name}: dtype int32 is not supported; only float32`
         );
     } finally {
