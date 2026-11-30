@@ -1,4 +1,5 @@
-import { ComputedNode } from "./graph";
+import { ComputedNode, GraphNode, KernelNode, ViewNode } from "./graph";
+import type { UntypedStorage } from "./storage";
 import { tensor } from "./ops_artisanal";
 import { Tensor } from "./tensor";
 
@@ -210,6 +211,60 @@ test("in-place op keeps the old values for a pending chain of views", async () =
     x.add_(1);
     expect(await y.toArrayAsync()).toEqual([[1, 27], [8, 64]]);
     expect(await x.toArrayAsync()).toEqual([[2, 3], [4, 5]]);
+});
+
+// Recycling must never hand a kernel a buffer that a later kernel or a retained node still
+// needs. Values alone cannot show this: an elementwise kernel writing into its own input
+// still computes the right answer on the CPU. So every buffer is tagged with its writer.
+test("recycled buffers still hold what their readers expect", () => {
+    const lastWriter = new Map<UntypedStorage, KernelNode>();
+    const ran: KernelNode[] = [];
+    const errors: string[] = [];
+    let recycled = 0;
+    const producer = (node: GraphNode): GraphNode =>
+        node instanceof ViewNode ? producer(node.inputs[0].node) : node;
+    const runNode = KernelNode.prototype.runNode;
+    KernelNode.prototype.runNode = function (this: KernelNode, inputs, alloc) {
+        inputs.forEach((storage, i) => {
+            const writer = lastWriter.get(storage);
+            if (writer !== undefined && writer !== producer(this.inputs[i].node)) {
+                errors.push(`node ${this.id} input ${i} was overwritten by node ${writer.id}`);
+            }
+        });
+        const outputs = runNode.call(this, inputs, alloc);
+        for (const storage of outputs) {
+            if (inputs.includes(storage)) errors.push(`node ${this.id} wrote into its own input`);
+            if (lastWriter.has(storage)) recycled++;
+            lastWriter.set(storage, this);
+        }
+        ran.push(this);
+        return outputs;
+    };
+    try {
+        // A clipped Adam-style update of four parameters, run as one graph: shared
+        // intermediates with two and more readers, a broadcast scalar, views, matmuls and reductions.
+        const data = (k: number) => Array.from({ length: 64 }, (_, i) => Math.sin(i + 64 * k));
+        const ps = [0, 1, 2, 3].map((k) => tensor(data(k)).view([8, 8]));
+        const gs = ps.map((p, k) => p.matmul(tensor(data(k + 4)).view([8, 8]).t()));
+        const norm = gs.map((g) => g.mul(g).sum()).reduce((a, b) => a.add(b)).sqrt();
+        // min(1, c) = c - relu(c - 1) reads c twice.
+        const c = norm.reciprocal();
+        const coef = c.sub(c.sub(1).relu());
+        const updated = ps.map((p, i) => {
+            const g = gs[i].mul(coef);
+            return p.sub(g.mul(0.1).div(g.mul(g).mul(0.001).sqrt().add(1e-8)).mul(1e-3));
+        });
+        updated.reduce((a, b) => a.add(b)).sum().eager();
+    } finally {
+        KernelNode.prototype.runNode = runNode;
+    }
+    for (const node of ran) {
+        if (node.storageAvailable && node.storages.some((s) => lastWriter.get(s) !== node)) {
+            errors.push(`retained node ${node.id} was overwritten`);
+        }
+    }
+    expect(errors).toEqual([]);
+    expect(recycled).toBeGreaterThan(30);
 });
 
 test("deep graphs do not overflow the stack", async () => {
