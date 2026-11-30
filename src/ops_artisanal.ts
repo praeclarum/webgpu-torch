@@ -19,11 +19,17 @@ import {
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
 import { GatherFunction, LinearFunction, MatmulFunction, transposeBackward } from "./functions_artisanal";
+import { copy } from "./dispatch_elementwise";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
 }
 
+/**
+ * Copies logical values to independent storage. `preserveFormat` keeps a
+ * non-overlapping dense layout; other layouts and `contiguousFormat` produce
+ * a contiguous result.
+ */
 export function clone(
     input: Tensor,
     memoryFormat: MemoryFormat = "preserveFormat"
@@ -31,15 +37,8 @@ export function clone(
     if (shouldCreateGradient(input)) {
         throw new Error("clone gradient not supported yet");
         // return CloneFunction.apply(input);
-    } else {
-        const newStorage = input.storage.clone();
-        return new Tensor({
-            data: newStorage,
-            shape: input.shape,
-            dtype: input.dtype,
-            requiresGrad: input.requiresGrad,
-        });
     }
+    return copy(input, memoryFormat);
 }
 
 /**

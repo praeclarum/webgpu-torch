@@ -1,4 +1,4 @@
-import type { Tensor } from "./tensor";
+import type { MemoryFormat, Tensor } from "./tensor";
 import type { KernelParamsInput } from "./kernel";
 import { ElementwiseLayout, broadcastShape, elementwiseLayout, maxRank } from "./shape";
 import { elementwiseKernelName } from "./opgen";
@@ -55,6 +55,33 @@ export function setLayoutParams(params: KernelParamsInput, layout: ElementwiseLa
  */
 export function elementwise(op: string, input: Tensor, other?: Tensor | number, alpha?: number): Tensor {
     return runForward(op, input, other, alpha, false);
+}
+
+/** Copies once, preserving a non-overlapping dense layout when requested. */
+export function copy(input: Tensor, memoryFormat: MemoryFormat): Tensor {
+    if (input.dtype !== "float32") {
+        throw new Error(`clone only supports float32 tensors, got ${input.dtype}`);
+    }
+    if (memoryFormat !== "preserveFormat" && memoryFormat !== "contiguousFormat") {
+        throw new Error(`Unsupported clone memory format: ${memoryFormat}`);
+    }
+    if (memoryFormat === "contiguousFormat" || input.isContiguous) {
+        return elementwise("copy", input);
+    }
+    if (input.shape.some((size) => size === 0)) {
+        return elementwise("copy", input.withShape([0], [1])).withShape(input.shape, input.strides);
+    }
+    const dims = input.shape.map((_, dim) => dim).filter((dim) => input.shape[dim] > 1);
+    dims.sort((a, b) => input.strides[a] - input.strides[b]);
+    let stride = 1;
+    for (const dim of dims) {
+        if (input.strides[dim] !== stride) {
+            return elementwise("copy", input);
+        }
+        stride *= input.shape[dim];
+    }
+    const physical = input.withShape([stride], [1]);
+    return elementwise("copy", physical).withShape(input.shape, input.strides);
 }
 
 /**
