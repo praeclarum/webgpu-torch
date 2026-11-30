@@ -5,15 +5,12 @@ import {
     GradientFunctionOutput,
 } from "./autograd";
 import type { Tensor } from "./tensor";
-import { runElementwiseGradientKernel } from "./ops_high";
-import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } from "./shape";
+import { elementwise, elementwiseGrad } from "./dispatch_elementwise";
+import { shapeSize, defaultStrides } from "./shape";
 export class AbsFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("abs", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("abs", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -25,19 +22,13 @@ export class AbsFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "abs_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("abs", outputGrad, input);
     }
 }
 export class AcosFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("acos", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("acos", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -49,19 +40,13 @@ export class AcosFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "acos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("acos", outputGrad, input);
     }
 }
 export class AcoshFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("acosh", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("acosh", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -73,58 +58,13 @@ export class AcoshFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "acosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("acosh", outputGrad, input);
     }
 }
 export class AddFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other, alpha] = inputs as [Tensor, Tensor, number | undefined];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-                alpha: alpha ?? 1.0,
-            };
-            return input.runKernel("add_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return input.runKernel("add_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return input.runKernel("add", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("add", input, other, alpha);
     }
     static setupContext(
         ctx: GradientContext,
@@ -137,29 +77,13 @@ export class AddFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-                alpha: ctx.alpha ?? 1.0,
-            };
-            return runElementwiseGradientKernel(input, "add_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-                alpha: ctx.alpha ?? 1.0,
-            };
-            return runElementwiseGradientKernel(input, "add_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("add", outputGrad, input, other, ctx.alpha);
     }
 }
 export class AsinFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("asin", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("asin", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -171,19 +95,13 @@ export class AsinFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "asin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("asin", outputGrad, input);
     }
 }
 export class AsinhFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("asinh", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("asinh", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -195,19 +113,13 @@ export class AsinhFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "asinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("asinh", outputGrad, input);
     }
 }
 export class AtanFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("atan", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("atan", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -219,55 +131,13 @@ export class AtanFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "atan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("atan", outputGrad, input);
     }
 }
 export class Atan2Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("atan2_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("atan2_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("atan2", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("atan2", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -279,27 +149,13 @@ export class Atan2Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "atan2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "atan2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("atan2", outputGrad, input, other);
     }
 }
 export class CeilFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("ceil", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("ceil", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -311,55 +167,13 @@ export class CeilFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "ceil_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("ceil", outputGrad, input);
     }
 }
 export class CopysignFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("copysign_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("copysign_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("copysign", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("copysign", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -371,27 +185,13 @@ export class CopysignFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "copysign_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "copysign_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("copysign", outputGrad, input, other);
     }
 }
 export class CosFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("cos", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("cos", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -403,19 +203,13 @@ export class CosFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "cos_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("cos", outputGrad, input);
     }
 }
 export class CoshFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("cosh", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("cosh", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -427,19 +221,13 @@ export class CoshFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "cosh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("cosh", outputGrad, input);
     }
 }
 export class Deg2radFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("deg2rad", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("deg2rad", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -451,55 +239,13 @@ export class Deg2radFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "deg2rad_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("deg2rad", outputGrad, input);
     }
 }
 export class DivFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("div_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("div_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("div", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("div", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -511,27 +257,13 @@ export class DivFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "div_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "div_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("div", outputGrad, input, other);
     }
 }
 export class ExpFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("exp", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("exp", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -543,19 +275,13 @@ export class ExpFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "exp_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("exp", outputGrad, input);
     }
 }
 export class Exp2Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("exp2", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("exp2", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -567,19 +293,13 @@ export class Exp2Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "exp2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("exp2", outputGrad, input);
     }
 }
 export class Expm1Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("expm1", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("expm1", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -591,19 +311,13 @@ export class Expm1Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "expm1_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("expm1", outputGrad, input);
     }
 }
 export class FloorFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("floor", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("floor", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -615,19 +329,13 @@ export class FloorFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "floor_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("floor", outputGrad, input);
     }
 }
 export class FracFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("frac", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("frac", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -639,55 +347,13 @@ export class FracFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "frac_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("frac", outputGrad, input);
     }
 }
 export class HypotFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("hypot_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("hypot_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("hypot", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("hypot", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -699,63 +365,13 @@ export class HypotFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "hypot_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "hypot_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("hypot", outputGrad, input, other);
     }
 }
 export class LdexpFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("ldexp_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("ldexp_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("ldexp", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("ldexp", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -767,27 +383,13 @@ export class LdexpFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "ldexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "ldexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("ldexp", outputGrad, input, other);
     }
 }
 export class LogFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("log", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("log", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -799,19 +401,13 @@ export class LogFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "log_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("log", outputGrad, input);
     }
 }
 export class Log10Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("log10", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("log10", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -823,19 +419,13 @@ export class Log10Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "log10_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("log10", outputGrad, input);
     }
 }
 export class Log1pFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("log1p", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("log1p", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -847,19 +437,13 @@ export class Log1pFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "log1p_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("log1p", outputGrad, input);
     }
 }
 export class Log2Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("log2", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("log2", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -871,55 +455,13 @@ export class Log2Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "log2_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("log2", outputGrad, input);
     }
 }
 export class LogaddexpFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("logaddexp_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("logaddexp_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("logaddexp", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("logaddexp", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -931,63 +473,13 @@ export class LogaddexpFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "logaddexp_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "logaddexp_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("logaddexp", outputGrad, input, other);
     }
 }
 export class Logaddexp2Function extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("logaddexp2_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("logaddexp2_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("logaddexp2", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("logaddexp2", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -999,63 +491,13 @@ export class Logaddexp2Function extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "logaddexp2_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "logaddexp2_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("logaddexp2", outputGrad, input, other);
     }
 }
 export class MulFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("mul_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("mul_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("mul", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("mul", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1067,27 +509,13 @@ export class MulFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "mul_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "mul_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("mul", outputGrad, input, other);
     }
 }
 export class NegFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("neg", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("neg", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1099,19 +527,13 @@ export class NegFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "neg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("neg", outputGrad, input);
     }
 }
 export class PositiveFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("positive", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("positive", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1123,55 +545,13 @@ export class PositiveFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "positive_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("positive", outputGrad, input);
     }
 }
 export class PowFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("pow_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("pow_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("pow", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("pow", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1183,27 +563,13 @@ export class PowFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "pow_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "pow_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("pow", outputGrad, input, other);
     }
 }
 export class Rad2degFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("rad2deg", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("rad2deg", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1215,19 +581,13 @@ export class Rad2degFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "rad2deg_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("rad2deg", outputGrad, input);
     }
 }
 export class ReciprocalFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("reciprocal", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("reciprocal", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1239,19 +599,13 @@ export class ReciprocalFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "reciprocal_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("reciprocal", outputGrad, input);
     }
 }
 export class ReluFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("relu", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("relu", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1263,19 +617,13 @@ export class ReluFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "relu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("relu", outputGrad, input);
     }
 }
 export class RoundFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("round", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("round", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1287,19 +635,13 @@ export class RoundFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "round_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("round", outputGrad, input);
     }
 }
 export class RsqrtFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("rsqrt", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("rsqrt", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1311,19 +653,13 @@ export class RsqrtFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "rsqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("rsqrt", outputGrad, input);
     }
 }
 export class SigmoidFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sigmoid", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sigmoid", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1335,19 +671,13 @@ export class SigmoidFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sigmoid_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sigmoid", outputGrad, input);
     }
 }
 export class SignFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sign", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sign", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1359,19 +689,13 @@ export class SignFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sign_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sign", outputGrad, input);
     }
 }
 export class SiluFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("silu", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("silu", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1383,19 +707,13 @@ export class SiluFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "silu_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("silu", outputGrad, input);
     }
 }
 export class SinFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sin", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sin", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1407,19 +725,13 @@ export class SinFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sin_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sin", outputGrad, input);
     }
 }
 export class SincFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sinc", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sinc", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1431,19 +743,13 @@ export class SincFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sinc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sinc", outputGrad, input);
     }
 }
 export class SinhFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sinh", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sinh", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1455,19 +761,13 @@ export class SinhFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sinh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sinh", outputGrad, input);
     }
 }
 export class SqrtFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("sqrt", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("sqrt", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1479,19 +779,13 @@ export class SqrtFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "sqrt_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("sqrt", outputGrad, input);
     }
 }
 export class SquareFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("square", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("square", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1503,58 +797,13 @@ export class SquareFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "square_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("square", outputGrad, input);
     }
 }
 export class SubFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other, alpha] = inputs as [Tensor, Tensor, number | undefined];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-                alpha: alpha ?? 1.0,
-            };
-            return input.runKernel("sub_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return input.runKernel("sub_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return input.runKernel("sub", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("sub", input, other, alpha);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1567,29 +816,13 @@ export class SubFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-                alpha: ctx.alpha ?? 1.0,
-            };
-            return runElementwiseGradientKernel(input, "sub_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-                alpha: ctx.alpha ?? 1.0,
-            };
-            return runElementwiseGradientKernel(input, "sub_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("sub", outputGrad, input, other, ctx.alpha);
     }
 }
 export class TanFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("tan", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("tan", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1601,19 +834,13 @@ export class TanFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "tan_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("tan", outputGrad, input);
     }
 }
 export class TanhFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("tanh", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("tanh", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1625,19 +852,13 @@ export class TanhFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "tanh_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("tanh", outputGrad, input);
     }
 }
 export class TruncFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return input.runKernel("trunc", {"dtype":"float32"}, params, [input.shape])[0];
+        return elementwise("trunc", input);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1649,55 +870,13 @@ export class TruncFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input] = ctx.savedTensors as [Tensor];
-        const params = {
-            size: shapeSize(input.shape),
-        };
-        return runElementwiseGradientKernel(input, "trunc_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
+        return elementwiseGrad("trunc", outputGrad, input);
     }
 }
 export class XlogyFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input, other] = inputs as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return input.runKernel("xlogy_scalar", {"dtype":"float32"}, params, [input.shape])[0];
-        } else {
-            const broadcasted = broadcastShapes(input, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return input.runKernel("xlogy_strided", {"dtype":"float32"}, params, [broadcasted.output.shape], other)[0];
-            } else {
-                if (shapeSize(input.shape) !== shapeSize(other.shape)) {
-                    throw new Error(`Shape sizes must match. Got ${input.shape} and ${other.shape}`);
-                }
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("xlogy", {"dtype":"float32"}, params, [input.shape], other)[0];
-            }
-        }
+        return elementwise("xlogy", input, other);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1709,18 +888,7 @@ export class XlogyFunction extends AutoFunction {
     }
     static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
         const [input, other] = ctx.savedTensors as [Tensor, Tensor];
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(input.shape),
-                other: other,
-            };
-            return runElementwiseGradientKernel(input, "xlogy_scalar_grad", {"dtype":"float32"}, params, [input.shape], outputGrad);
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return runElementwiseGradientKernel(input, "xlogy_grad", {"dtype":"float32"}, params, [input.shape, other.shape], outputGrad, other);
-        }
+        return elementwiseGrad("xlogy", outputGrad, input, other);
     }
 }
 export class AllFunction extends AutoFunction {

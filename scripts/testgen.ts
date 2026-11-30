@@ -1,10 +1,9 @@
 import { CodeWriter } from "../src/opgen";
-import { OpSpec, ReductionOpSpec } from "../src/op_spec";
-import { opKernelSpecs } from "../src/kernels_opgen";
+import { AnOpSpec, OpSpec, ReductionOpSpec } from "../src/op_spec";
+import { registry as opRegistry } from "../src/op_table";
 
 // import fs
 import * as fs from "fs";
-import { KernelSpec } from "../src/kernel";
 import { TensorArrayData } from "../src/storage";
 
 console.log("Running test code generator...");
@@ -18,13 +17,25 @@ const binaryTestValues = [
 
 const selectedOps = process.argv.slice(2);
 for (const name of selectedOps) {
-    if (!opKernelSpecs.some(([opSpec]) => opSpec.name === name)) {
+    if (!opRegistry.some((opSpec) => opSpec.name === name)) {
         throw new Error(`Unknown op: ${name}`);
     }
 }
-const selectedKernelSpecs = opKernelSpecs.filter(
-    ([opSpec]) => selectedOps.length === 0 || selectedOps.includes(opSpec.name)
+const selectedOpSpecs = opRegistry.filter(
+    (opSpec) => selectedOps.length === 0 || selectedOps.includes(opSpec.name)
 );
+
+// In-place variants that PyTorch does not have.
+const untestedNames = new Set(["positive_", "logaddexp_", "logaddexp2_"]);
+
+/**
+ * Names of the functions tested for an op: the op itself and, for
+ * elementwise ops, its in-place form.
+ */
+function testedNames(opSpec: AnOpSpec): string[] {
+    const names = opSpec.type === "reduction" ? [opSpec.name] : [opSpec.name, opSpec.name + "_"];
+    return names.filter((name) => !untestedNames.has(name));
+}
 
 const absSrcDir = fs.realpathSync(__dirname + "/../src");
 console.log("src dir:", absSrcDir);
@@ -72,25 +83,8 @@ function writePythonTests() {
     w.indent();
     w.writeLine(`results.append([op_name, kernel_name, [tensor_to_list(x) for x in inputs], [tensor_to_list(x) for x in outputs], [tensor_to_list(x) for x in grads] if grads is not None else None, gradError])`);
     w.dedent();
-    function shouldOutputKernelSpec(kernelSpec: KernelSpec): boolean {
-        const kernelName = kernelSpec.name;
-        const isGrad = kernelName.endsWith("_grad");
-        if (isGrad) return false;
-        const isScalar = kernelName.includes("_scalar");
-        if (isScalar) return false;
-        const isStrided = kernelName.includes("_strided");
-        if (isStrided) return false;
-        if (kernelName == "positive_") return false; // Not in torch
-        if (kernelName == "logaddexp_") return false; // Not in torch
-        if (kernelName == "logaddexp2_") return false; // Not in torch
-        // if (kernelName == "xlogy") return false; // Test values create too much trouble
-        return true;
-    }
-    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
-        if (!shouldOutputKernelSpec(kernelSpec))
-            continue;        
+    for (const opSpec of selectedOpSpecs) for (const kernelName of testedNames(opSpec)) {
         const opName = opSpec.name;
-        const kernelName = kernelSpec.name;
         const isUnary = opSpec.type == "unary";
         const isBinary = opSpec.type == "binary";
         const isReduction = opSpec.type == "reduction";
@@ -194,10 +188,7 @@ function writePythonTests() {
     }
     w.writeLine(`if __name__ == "__main__":`);
     w.indent();
-    for (var [opSpec, kernelSpec] of selectedKernelSpecs) {
-        if (!shouldOutputKernelSpec(kernelSpec))
-            continue;        
-        const kernelName = kernelSpec.name;
+    for (const opSpec of selectedOpSpecs) for (const kernelName of testedNames(opSpec)) {
         w.writeLine(`test_${kernelName}()`);
     }
     w.writeLine(`with open("${pythonTestResultsPath}", "w") as f:`);
@@ -250,8 +241,6 @@ function writeTypeScriptTestCode() {
         const w = new CodeWriter();
         const results = resultsByKernelName[kernelName];
         const isInPlace = kernelName.endsWith("_");
-        const isStrided = kernelName.includes("_strided");
-        if (isStrided) continue;
         for (const r of results) {
             const inputArgs = r[0].map(x => JSON.stringify(x));
             w.writeLine(`test("${kernelName}(${inputArgs.join(", ")})", async () => {`);
