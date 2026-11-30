@@ -28,7 +28,7 @@ Everything lives flat in `src/`. Data flows through these layers, top to bottom:
 | Public API | `index.ts`, `ops_opgen.ts`, `ops_artisanal.ts`, `factories.ts`, `tensor.ts` | `torch.add(a, b)` / `a.add(b)` style functions and `Tensor` methods |
 | NN | `nn_module.ts`, `nn_*.ts`, `init.ts`, `optim.ts`, `serialization.ts` | `Module`, `Parameter`, layers, initializers, optimizers, safetensors, ONNX |
 | Autograd | `autograd.ts`, `functions_opgen.ts`, `functions_artisanal.ts`, `ops_high.ts` | `AutoFunction` classes with `forward` / `setupContext` / `backward` |
-| Dispatch | `dispatch_elementwise.ts`, `dispatch_reduce.ts` | Selects and runs specialized kernels; migration status and planned families: [docs/layer_dispatch.md](docs/layer_dispatch.md) |
+| Dispatch | `dispatch_elementwise.ts`, `dispatch_reduce.ts`, `dispatch_matmul.ts` | Selects and runs specialized kernels; migration status and planned families: [docs/layer_dispatch.md](docs/layer_dispatch.md) |
 | Lazy graph | `graph.ts` | `SourceNode`, `KernelNode`, `ViewNode`; deferred execution and buffer reuse |
 | Kernels | `kernel.ts`, `kernels.ts`, `kernels_opgen.ts`, `kernels_artisanal.ts` | `KernelSpec` registry; WGSL and JavaScript emission |
 | Op definitions | `op_spec.ts`, `op_table.ts`, `opgen.ts`, `expr.ts` | Declarative op table and the expression language behind it |
@@ -116,7 +116,7 @@ A `KernelSpec` describes one compute shader:
 - **`parameters`** are runtime `u32`/`f32` values passed in a struct and read as `parameters.name`. Use parameters for sizes, strides and scalars so that one compiled pipeline serves all tensor shapes.
 - **`workgroupSize`, `workgroupCount`, output `size`** are expression strings evaluated against config plus parameters. This evaluator supports only `+ - * /` and function calls; results are rounded up.
 - **`shader`** is only the body of `main`. The struct, bindings (inputs, then outputs, then `parameters`) and entry point are generated. `global_id` and `local_id` are declared only if the body mentions them.
-- A dispatch covers more invocations than there are elements, so every body must bounds-check its index and return early.
+- A dispatch covers more invocations than there are elements, so every body must bounds-check its index and return early. Bodies with barriers mask out-of-range work instead, because every invocation must reach each barrier.
 
 ### One shader source, two backends
 

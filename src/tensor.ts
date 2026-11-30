@@ -453,6 +453,12 @@ export class Tensor extends TensorBase {
     gather(dim: number, index: Tensor): Tensor {
         return aops.gather(this, dim, index);
     }
+    matmul(other: Tensor): Tensor {
+        return aops.matmul(this, other);
+    }
+    bmm(other: Tensor): Tensor {
+        return aops.bmm(this, other);
+    }
     mm(other: Tensor): Tensor {
         return aops.mm(this, other);
     }
@@ -470,6 +476,9 @@ export class Tensor extends TensorBase {
     }
     t(): Tensor {
         return aops.t(this);
+    }
+    transpose(dim0: number, dim1: number): Tensor {
+        return aops.transpose(this, dim0, dim1);
     }
     uniform_(lowerBound: number, upperBound: number): Tensor {
         const params = {
