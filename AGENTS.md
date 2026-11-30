@@ -193,6 +193,14 @@ To update only selected ops without changing unrelated PyTorch expectations, run
 
 For hand-written tests of artisanal ops, take expected values from PyTorch rather than computing them by hand.
 
+#### Installing PyTorch
+
+`testgen.ts` runs `python3` from `PATH`, which must be able to import `torch` and `numpy`. Copilot cloud agent sessions have both preinstalled by `.github/workflows/copilot-setup-steps.yml`. Anywhere else, install the CPU build, which is much smaller than the default CUDA build on Linux; use a venv if your system Python refuses `pip install`:
+
+```sh
+pip install torch numpy --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+```
+
 ## Adding things
 
 **An elementwise or reduction op:** add an entry to `op_table.ts`, run codegen, run `npm run build-tests` if PyTorch is available, commit the generated files.
