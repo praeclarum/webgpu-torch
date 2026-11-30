@@ -261,7 +261,9 @@ export class Tensor extends TensorBase {
             // old values.
             const nameWithoutTrailing_ = name.endsWith("_") ? name.slice(0, -1) : name;
             const kernel = this.device.getKernel(nameWithoutTrailing_, config);
-            const inputRefs = [this._node, ...additionalInputs.map((t) => t._node)];
+            const inputs = [this, ...additionalInputs];
+            kernel.checkDtypes(inputs, []);
+            const inputRefs = inputs.map((t) => t._node);
             const outputSpecs: GraphNodeOutputSpec[] = [{
                 shape: this.shape,
                 dtype: this.dtype,
@@ -273,6 +275,7 @@ export class Tensor extends TensorBase {
         }
         else {
             const kernel = this.device.getKernel(name, config);
+            kernel.checkDtypes(additionalInputs, [this]);
             const inputBuffers = additionalInputs.map((t) => t.storage);
             kernel.run(inputBuffers, params, [this.storage]);
         }
@@ -291,9 +294,11 @@ export class Tensor extends TensorBase {
         const d = this.device;
         const kernel = d.getKernel(name, config);
         const outputsAreTensors = outputs[0] instanceof Tensor;
+        const inputs = [this, ...additionalInputs];
+        kernel.checkDtypes(inputs, outputsAreTensors ? (outputs as Tensor[]) : []);
         const lazy = true;
         if (lazy) {
-            const inputRefs = [this._node, ...additionalInputs.map((t) => t._node)];
+            const inputRefs = inputs.map((t) => t._node);
             const outputSpecs: GraphNodeOutputSpec[] = [];
             for (let i = 0; i < outputs.length; i++) {
                 const output = outputs[i];
