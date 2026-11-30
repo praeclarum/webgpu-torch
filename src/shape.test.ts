@@ -1,4 +1,4 @@
-import { Shape, Shapeish, broadcastShape, elementwiseLayout, getShape, reductionLayout, shapeSize } from "./shape";
+import { Shape, Shapeish, broadcastShape, elementwiseLayout, getShape, reductionLayout, shapeSize, stridedShapeIsDense } from "./shape";
 
 test("number to shape", () => {
     expect(getShape(1)).toEqual([1]);
@@ -97,4 +97,13 @@ test("reductionLayout pads an empty reduction", () => {
     expect(reductionLayout({ shape: [2, 1], strides: [1, 1] }, [1])).toEqual({
         keptShape: [2], keptStrides: [1], reduceShape: [1], reduceStrides: [0], outputSize: 2, reduceSize: 1,
     });
+});
+
+test("dense layouts are permutations of contiguous storage", () => {
+    expect(stridedShapeIsDense({ shape: [2, 3], strides: [3, 1] })).toBe(true);
+    expect(stridedShapeIsDense({ shape: [3, 2], strides: [1, 3] })).toBe(true);
+    expect(stridedShapeIsDense({ shape: [2, 1, 3], strides: [3, 99, 1] })).toBe(true);
+    expect(stridedShapeIsDense({ shape: [0, 3], strides: [1, 5] })).toBe(true);
+    expect(stridedShapeIsDense({ shape: [3, 2], strides: [4, 2] })).toBe(false);
+    expect(stridedShapeIsDense({ shape: [2, 3], strides: [0, 1] })).toBe(false);
 });

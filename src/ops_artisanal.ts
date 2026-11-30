@@ -15,15 +15,22 @@ import {
     validateDimLength,
     canonicalizeDim,
     computeViewStrides,
+    stridedShapeIsDense,
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
 import { GatherFunction, LinearFunction, MatmulFunction, transposeBackward } from "./functions_artisanal";
+import { elementwise } from "./dispatch_elementwise";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
 }
 
+/**
+ * Copies logical values to independent storage. `preserveFormat` keeps a
+ * non-overlapping dense layout; other layouts and `contiguousFormat` produce
+ * a contiguous result.
+ */
 export function clone(
     input: Tensor,
     memoryFormat: MemoryFormat = "preserveFormat"
@@ -31,15 +38,21 @@ export function clone(
     if (shouldCreateGradient(input)) {
         throw new Error("clone gradient not supported yet");
         // return CloneFunction.apply(input);
-    } else {
-        const newStorage = input.storage.clone();
-        return new Tensor({
-            data: newStorage,
-            shape: input.shape,
-            dtype: input.dtype,
-            requiresGrad: input.requiresGrad,
-        });
     }
+    if (input.dtype !== "float32") {
+        throw new Error(`clone only supports float32 tensors, got ${input.dtype}`);
+    }
+    if (memoryFormat !== "preserveFormat" && memoryFormat !== "contiguousFormat") {
+        throw new Error(`Unsupported clone memory format: ${memoryFormat}`);
+    }
+    const storageSize = shapeSize(input.shape);
+    // Empty tensors count as contiguous whatever their strides, but preserveFormat keeps those strides.
+    const fastPath = memoryFormat === "contiguousFormat" || (storageSize > 0 && input.isContiguous);
+    if (fastPath || !stridedShapeIsDense(input)) {
+        return elementwise("copy", input);
+    }
+    // Dense permuted and empty layouts are copied as flat storage and keep their strides.
+    return elementwise("copy", input.withShape([storageSize], [1])).withShape(input.shape, input.strides);
 }
 
 /**

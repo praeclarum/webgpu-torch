@@ -104,6 +104,27 @@ export function stridedShapeIsContiguous(stridedShape: StridedShape): boolean {
     return true;
 }
 
+/**
+ * True if the view addresses every element of a contiguous block of storage
+ * exactly once, in any dimension order (a permutation of a contiguous layout).
+ */
+export function stridedShapeIsDense(stridedShape: StridedShape): boolean {
+    const { shape, strides } = stridedShape;
+    if (shape.some((size) => size === 0)) {
+        return true;
+    }
+    const dims = shape.map((_, dim) => dim).filter((dim) => shape[dim] > 1);
+    dims.sort((a, b) => strides[a] - strides[b]);
+    let stride = 1;
+    for (const dim of dims) {
+        if (strides[dim] !== stride) {
+            return false;
+        }
+        stride *= shape[dim];
+    }
+    return true;
+}
+
 /** The shape that `a` and `b` broadcast to, following PyTorch's rules. */
 export function broadcastShape(a: Shape, b: Shape): Shape {
     const rank = Math.max(a.length, b.length);
