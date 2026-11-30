@@ -21,7 +21,7 @@ export class DeviceWebGPU extends Device {
             this._device.limits.maxComputeWorkgroupSizeZ,
         ];
     }
-    get workgroupMaxCount(): number {
+    protected get workgroupMaxCountLimit(): number {
         return this._device.limits.maxComputeWorkgroupsPerDimension;
     }
     constructor(id: string, adapter: GPUAdapter, device: GPUDevice) {
