@@ -12,6 +12,7 @@ Guidance for coding agents working on webgpu-torch: a PyTorch-style tensor, auto
 | Unit tests (CPU device) | `npx jest --coverage=false` |
 | Single test file | `npx jest --coverage=false src/ops.test.ts` |
 | Type check | `npx tsc --noEmit` |
+| Browser tests on WebGPU (headless Chrome; needs a GPU) | `npx webpack --config webpack.config.tests.js && npm run test:browser` |
 | Regenerate op code | `npx ts-node ./scripts/codegen.ts` |
 | Full build (codegen, plots, tsc, webpack, typedoc) | `npm run build` |
 | Regenerate PyTorch-derived tests + browser test bundle | `npm run build-tests` (needs `python3` with `torch`) |
@@ -166,7 +167,7 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 Tests are `src/*.test.ts`, next to the code. The same files run in two places:
 
 1. **Jest** (`ts-jest`, `jsdom`). There is no `navigator.gpu`, so everything runs on the CPU device through the WGSL-to-JS translation.
-2. **A browser**, on the real GPU. `scripts/testgen.ts` regenerates `src/index_tests.ts` to re-export every test file, `webpack.config.tests.js` bundles it to `web/tests/tests.js`, and `web/tests/testfw.js` supplies `test` and `expect`.
+2. **A browser**, on the real GPU. `scripts/testgen.ts` regenerates `src/index_tests.ts` to re-export every test file, `webpack.config.tests.js` bundles it to `web/tests/tests.js`, and `web/tests/testfw.js` supplies `test` and `expect`. CI (`.github/workflows/test.yml`) runs both: Jest on Linux, and the browser suite on a macOS runner's Metal adapter.
 
 Because of the second runner, test files must:
 
