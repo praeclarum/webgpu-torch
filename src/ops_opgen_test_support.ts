@@ -159,3 +159,48 @@ export async function runOpgenTestForward(kernelName: string, inputs: (TensorArr
 export async function runOpgenTestBackward(kernelName: string, inputs: (TensorArrayData|number)[], expectedGrads: (TestArrayData|number)[], gradError: boolean): Promise<void> {
     await runOpgenTest(kernelName, inputs, [], expectedGrads, gradError, true);
 }
+
+function opPrecision(opName: string): number {
+    return opSpecByName[opName]?.precision ?? 6;
+}
+
+/** The shape of nested arrays, or `[]` for a number. */
+function nestedShape(data: TestArrayData | number | string): number[] {
+    return data instanceof Array ? [data.length, ...nestedShape(data[0])] : [];
+}
+
+function runReduction(op: string, input: Tensor, dim: number | number[] | null, keepdim: boolean): Tensor {
+    return (torch as any)[op](input, dim ?? undefined, keepdim);
+}
+
+export async function runReductionTestForward(
+    op: string,
+    input: TensorArrayData | number,
+    dim: number | number[] | null,
+    keepdim: boolean,
+    expected: TestArrayData | number
+): Promise<void> {
+    const output = runReduction(op, tensor(input), dim, keepdim);
+    expect(output.shape).toEqual(nestedShape(expected));
+    compareArrays(await output.toArrayAsync(), expected as TestArrayData, opPrecision(op), output.device.type);
+}
+
+/**
+ * Checks the gradient of `op` with respect to `input` when the output's
+ * gradient is `0.5 + 0.25 * (i % 4)` at flat index `i`.
+ */
+export async function runReductionTestBackward(
+    op: string,
+    input: TensorArrayData | number,
+    dim: number | number[] | null,
+    keepdim: boolean,
+    expectedGrad: TestArrayData | number
+): Promise<void> {
+    const x = tensor({ data: input, requiresGrad: true });
+    const output = runReduction(op, x, dim, keepdim);
+    const weights = Array.from({ length: output.numel() }, (_, i) => 0.5 + 0.25 * (i % 4));
+    output.backward(tensor(weights).reshape(output.shape));
+    const grad = x.grad!;
+    expect(grad.shape).toEqual(x.shape);
+    compareArrays(await grad.toArrayAsync(), expectedGrad as TestArrayData, opPrecision(op), grad.device.type);
+}

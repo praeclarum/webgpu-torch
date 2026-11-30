@@ -78,15 +78,15 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 | Op type | Kernels generated |
 | --- | --- |
 | unary and binary `x` | `x[_scalar][_strided{R}][_grad][_]` for R in 1..8 (`_scalar` binary only; `_grad` never with `_`) |
-| reduction `x` | `x`, `x_dim`, `x_grad` |
+| reduction `x` | `x_k{K}_r{R}` (K kept, R reduced merged dims, K + R ≤ 8), `x_partials`, `x[_strided{R}]_grad` |
 
-- Unary and binary names come only from `elementwiseKernelName` (`opgen.ts`), which dispatch also uses. Reduction names are still the fixed forms above.
+- Names come only from `elementwiseKernelName` and `reductionKernelName` (`opgen.ts`), which dispatch also uses.
 - Trailing `_` means in-place, as in PyTorch. In-place and out-of-place variants of the same rank take identical parameters.
 - `_scalar` takes `other` as an `f32` parameter instead of a buffer.
 - `_strided{R}` takes the rank-R merged shape (`shape1..shape{R-1}`; dimension 0 is implied by `size`) and a stride per dimension for each operand (`inputStride{d}`, `otherStride{d}`, `outputGradStride{d}`). Broadcast dimensions have stride `0`. The output is always contiguous, except in-place, which writes through the input's strides.
 - `_grad` of a binary op writes full-size (broadcast-shape) gradients for both operands; dispatch reduces them with `sumTo`.
 - `kernels_opgen.ts` also registers internal elementwise ops that are not public API, such as `copy` (a strided-to-contiguous copy).
-- `_dim` reduces along one dimension; `dim` and `maxdim` are config values baked into the shader.
+- A reduction combines any set of dims in one pass. `x_k{K}_r{R}` may split each output across workgroup chunks; `x_partials` then combines the chunks with `combineOp` and applies `reduce`. `_grad` is elementwise over the input with `output` and `outputGrad` broadcast along the reduced dims.
 
 ### Rank limit and stride variants
 

@@ -416,6 +416,14 @@ const javaScriptGlobalFunctions: { [name: string]: string } = {
     u32: "function u32(x) { return Math.floor(x) >>> 0; }",
 };
 
+const javaScriptTypedArrays: { [shaderType: string]: string } = {
+    "array<u8>": "Uint8Array",
+    "array<f16>": "Float32Array",
+    "array<i32>": "Int32Array",
+    "array<u32>": "Uint32Array",
+    "array<f32>": "Float32Array",
+};
+
 export function getKernelJavaScriptCode(
     spec: KernelSpec,
     config: KernelConfig
@@ -471,6 +479,21 @@ export function getKernelJavaScriptCode(
         w.writeLine(javaScriptGlobalFunctions[neededFunction]);
     }
 
+    // Workgroup variables are shared by the kernel invocations of a
+    // workgroup and zeroed before each workgroup, as in WGSL.
+    const workgroupVariables = spec.workgroupVariables ?? [];
+    const resetWorkgroupVariables: string[] = [];
+    for (const v of workgroupVariables) {
+        if (v.shaderType instanceof Array) {
+            const arrayType = javaScriptTypedArrays[v.shaderType[0]];
+            w.writeLine(`const ${v.name} = new ${arrayType}(${v.shaderType[1]});`);
+            resetWorkgroupVariables.push(`${v.name}.fill(0);`);
+        } else {
+            w.writeLine(`let ${v.name} = 0;`);
+            resetWorkgroupVariables.push(`${v.name} = 0;`);
+        }
+    }
+
     // Write the kernel function
     const kernelParams = [];
     if (usesGlobalId) {
@@ -508,6 +531,9 @@ export function getKernelJavaScriptCode(
         `for (let group_id_x = 0; group_id_x < workgroupCountX; group_id_x++) {`
     );
     w.indent();
+    for (const reset of resetWorkgroupVariables) {
+        w.writeLine(reset);
+    }
     w.writeLine(`const globalStartX = group_id_x * ${workgroupSizeX};`);
     w.writeLine(`const globalEndX = globalStartX + ${workgroupSizeX};`);
     w.writeLine(`const globalStartY = wgY * ${workgroupSizeY};`);

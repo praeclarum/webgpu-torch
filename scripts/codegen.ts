@@ -51,21 +51,6 @@ function writeOpHeader(opSpec: OpSpec, name: string, isAlias: boolean, suffix: s
     }
 };
 
-function writeReductionParams(sizeShapeName: string, dimName: string | null, w: CodeWriter) {
-    w.writeLine(`const params = {`);
-    w.indent();
-    w.writeLine(`size: shapeSize(${sizeShapeName}),`);
-    if (dimName) {
-        for (let dim = 0; dim < 4; dim++) {
-            w.writeLine(`inputShape${dim}: input.shape.length > ${dim} ? input.shape[${dim}] : 1,`);
-            w.writeLine(`inputStride${dim}: input.shape.length > ${dim} ? input.strides[${dim}] : 1,`);
-            w.writeLine(`outputStride${dim}: outputShape.length > ${dim} ? outputStrides[${dim}] : 1,`);
-        }
-    }
-    w.dedent();
-    w.writeLine(`};`);
-}
-
 /** Arguments that forward an op's operands after `input`, as in `other, alpha`. */
 function opArgs(opSpec: OpSpec): string {
     const args: string[] = [];
@@ -140,20 +125,13 @@ function writeFunctionsCode(): void {
 } from "./autograd";
 import type { Tensor } from "./tensor";
 import { elementwise, elementwiseGrad } from "./dispatch_elementwise";
-import { shapeSize, defaultStrides } from "./shape";`);
+import { reduce, reduceGrad } from "./dispatch_reduce";`);
     for (const opSpec of opRegistry) {
         const name = opSpec.name;
         const isBinary = opSpec.type === "binary";
         const isReduction = opSpec.type === "reduction";
         const hasAlpha = opSpec.alpha ?? false;
         const className = name[0].toUpperCase() + name.slice(1) + "Function";
-        const config: {[name: string]: number|string} = {dtype: "float32"};
-        let outputShapesS: string = "[input.shape]";
-        if (isReduction) {
-            outputShapesS = "[[]]";
-            config["workgroupSize"] = 256;
-        }
-        const configS = JSON.stringify(config);
         const writeUnpackInputs = (inputsName: string, includeAlpha: boolean) => {
             if (isReduction) {
                 w.writeLine(`let [input, dim, keepdim] = ${inputsName} as [Tensor, number | number[] | undefined, boolean | undefined];`);
@@ -203,31 +181,7 @@ import { shapeSize, defaultStrides } from "./shape";`);
         writeUnpackInputs("inputs", true);
         
         if (isReduction) {
-            w.writeLine(`if (dim !== undefined) {`);
-            w.indent();
-            w.writeLine(`dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;`);
-            w.writeLine(`if (typeof dim === "number") {`);
-            w.indent();
-            w.writeLine(`const inputShape = input.shape;`);
-            w.writeLine(`let outputShape = input.shape.slice();`);
-            w.writeLine(`outputShape[dim] = 1;`);
-            w.writeLine(`let outputStrides = defaultStrides(outputShape);`);
-            writeReductionParams("outputShape", "dim", w);
-            w.writeLine(`if (!keepdim) outputShape.splice(dim, 1);`);
-            w.writeLine(`return input.runKernel(\"${name}_dim\", {dim,maxdim:inputShape.length,dtype:\"${config.dtype}\"}, params, [outputShape])[0];`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            w.writeLine(`throw new Error("Multi-dimension reduction not supported");`);
-            w.dedent();
-            w.writeLine(`}`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel(\"${name}\", ${configS}, params, ${outputShapesS})[0];`);
-            w.dedent();
-            w.writeLine(`}`);
+            w.writeLine(`return reduce("${name}", input, dim, keepdim);`);
         }
         else {
             w.writeLine(`return elementwise("${name}", input${elementwiseDispatchArgs(opSpec, "alpha")});`);
@@ -267,25 +221,7 @@ import { shapeSize, defaultStrides } from "./shape";`);
         w.indent();
         writeUnpackContext("ctx", false);
         if (isReduction) {
-            w.writeLine(`if (dim !== undefined) {`);
-            w.indent();
-            w.writeLine(`if (typeof dim === "number") {`);
-            w.indent();
-            writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel("${name}_dim_grad", ${configS}, params, [input.shape], output, outputGrad);`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            w.writeLine(`throw new Error("Multi-dimension backward reduction not supported");`);
-            w.dedent();
-            w.writeLine(`}`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel("${name}_grad", ${configS}, params, [input.shape], output, outputGrad);`);
-            w.dedent();
-            w.writeLine(`}`);
+            w.writeLine(`return [reduceGrad("${name}", outputGrad, input, output, dim, keepdim)];`);
         }
         else {
             w.writeLine(`return elementwiseGrad("${name}", outputGrad, input${elementwiseDispatchArgs(opSpec, "ctx.alpha")});`);

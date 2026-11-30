@@ -1,7 +1,6 @@
 // Generate code from op_spec.ts and op_table.ts
 import { KernelInputSpec, KernelOutputSpec, KernelParamSpec, KernelSpec } from "./kernel";
 import {
-    ExprCode,
     ExprNode,
     exprCodeToWebGLShader,
     exprNodeToWebGLShader,
@@ -34,14 +33,6 @@ export function opSpecToKernelSpecs(op: OpSpec): KernelSpec[] {
     } else {
         return getElementwiseKernelSpecs(op as UnaryOpSpec | BinaryOpSpec);
     }
-}
-
-function getReductionKernelSpecs(op: ReductionOpSpec): KernelSpec[] {
-    const specs = [getReductionKernelSpec(op), getReductionDimKernelSpec(op)];
-    if (op.backward) {
-        specs.push(getReductionGradKernelSpec(op, op.backward));
-    }
-    return specs;
 }
 
 /**
@@ -107,34 +98,7 @@ function getElementwiseKernelSpec(
 
     const parameters: KernelParamSpec[] = [{ name: "size", shaderType: "u32" }];
     const subs: { [name: string]: ExprNode } = {};
-    let indexCode = "";
-    if (rank === 0) {
-        for (const operand of operands) {
-            subs[operand] = `${operand}[index]`;
-        }
-    } else {
-        // The outermost coordinate is what remains of the index, so it needs no shape.
-        if (rank > 1) {
-            indexCode += "var remaining = index;";
-        }
-        for (let dim = rank - 1; dim > 0; dim--) {
-            parameters.push({ name: `shape${dim}`, shaderType: "u32" });
-            indexCode += `
-    let coordinate${dim} = remaining % parameters.shape${dim};
-    remaining = u32(remaining / parameters.shape${dim});`;
-        }
-        for (const operand of operands) {
-            const terms: string[] = [];
-            for (let dim = 0; dim < rank; dim++) {
-                parameters.push({ name: `${operand}Stride${dim}`, shaderType: "u32" });
-                const coordinate = rank === 1 ? "index" : dim === 0 ? "remaining" : `coordinate${dim}`;
-                terms.push(`${coordinate} * parameters.${operand}Stride${dim}`);
-            }
-            indexCode += `
-    let ${operand}Index = ${terms.join(" + ")};`;
-            subs[operand] = `${operand}[${operand}Index]`;
-        }
-    }
+    const indexCode = operandIndexCode(rank, operands, parameters, subs);
     if (scalar) {
         parameters.push({ name: "other", shaderType: "f32" });
         subs.other = "parameters.other";
@@ -188,267 +152,241 @@ function getElementwiseKernelSpec(
     };
 }
 
-function getReductionKernelSpec(op: ReductionOpSpec): KernelSpec {
-    const initCode = exprCodeToWebGLShader(op.init, {
-        input: "input[local_id.x]",
-        output: "accumulator",
-    });
-    const forwardCode = exprCodeToWebGLShader(op.forward, {
-        input: "input[i]",
-        output: "accumulator",
-    });
-    const reduceCode =
-        op.reduce === undefined
-            ? ""
-            : exprCodeToWebGLShader(op.reduce, {
-                  input: "input[i]",
-                  output: "accumulator",
-                  inputSize: "parameters.size",
-              });
-    const shader = `
-    var ${initCode};
-    // Load inputData into local memory
-    for (var i = local_id.x; i < parameters.size; i += $$workgroupSize$$) {
-        ${forwardCode};
-    }
-    // Write partial group sum to outputData
-    output[local_id.x] = accumulator;
-
-    workgroupBarrier(); // Make sure all threads have completed reduction
-
-    // First thread sums up results from all other threads
-    if (local_id.x == 0u) {
-        var numToSum = min(parameters.size, $$workgroupSize$$u);
-        for (var i = 1u; i < numToSum; i++) {
-            accumulator ${op.combineOp}= output[i];
+/**
+ * Code that splits the flat `index` of a rank-`rank` iteration space into
+ * coordinates named `${prefix}{dim}` and declares, for each of `offsets`, a
+ * variable holding the dot product of the coordinates with its strides.
+ * Appends the `${shape}{dim}` and `${stride}{dim}` parameters it reads to
+ * `parameters`; the outermost extent is never needed.
+ */
+function stridedOffsetCode(
+    index: string,
+    rank: number,
+    prefix: string,
+    shape: string,
+    offsets: { variable: string; stride: string }[],
+    parameters: KernelParamSpec[]
+): string {
+    let code = "";
+    const coordinates: string[] = [index];
+    if (rank > 1) {
+        const remaining = prefix + "Remaining";
+        code += `
+    var ${remaining} = ${index};`;
+        for (let dim = rank - 1; dim > 0; dim--) {
+            parameters.push({ name: `${shape}${dim}`, shaderType: "u32" });
+            code += `
+    let ${prefix}${dim} = ${remaining} % parameters.${shape}${dim};
+    ${remaining} = u32(${remaining} / parameters.${shape}${dim});`;
+            coordinates[dim] = prefix + dim;
         }
-        // Store final reduction in the first element of result array
-        ${reduceCode};
-        output[0] = accumulator;
+        coordinates[0] = remaining;
     }
-`;
+    for (const { variable, stride } of offsets) {
+        const terms: string[] = [];
+        for (let dim = 0; dim < rank; dim++) {
+            parameters.push({ name: `${stride}${dim}`, shaderType: "u32" });
+            terms.push(`${coordinates[dim]} * parameters.${stride}${dim}`);
+        }
+        code += `
+    let ${variable} = ${terms.length > 0 ? terms.join(" + ") : "0u"};`;
+    }
+    return code;
+}
+
+/**
+ * Substitutes each operand with its element at the flat `index` (rank 0) or
+ * through `{operand}Stride{dim}` parameters over a rank-`rank` iteration
+ * space with `shape{dim}` parameters.
+ * @returns the code that computes the operand indices
+ */
+function operandIndexCode(
+    rank: number,
+    operands: string[],
+    parameters: KernelParamSpec[],
+    subs: { [name: string]: ExprNode }
+): string {
+    if (rank === 0) {
+        for (const operand of operands) {
+            subs[operand] = `${operand}[index]`;
+        }
+        return "";
+    }
+    for (const operand of operands) {
+        subs[operand] = `${operand}[${operand}Index]`;
+    }
+    const offsets = operands.map((operand) => ({ variable: operand + "Index", stride: operand + "Stride" }));
+    return stridedOffsetCode("index", rank, "coordinate", "shape", offsets, parameters);
+}
+
+/** Threads per workgroup of reduction kernels. */
+export const reductionWorkgroupSize = 256;
+
+/**
+ * One kernel of a reduction op. Dispatch picks the variant that fits its
+ * operands and names it with `reductionKernelName`.
+ *
+ * - `reduce` combines the input over `reduced` merged dimensions for every
+ *   position of `kept` merged dimensions; see `reductionLayout`.
+ * - `partials` combines the per-chunk partial results of a `reduce` kernel.
+ * - `grad` computes `inputGrad` elementwise over the input like an
+ *   elementwise gradient kernel of the same `rank`, with `output` and
+ *   `outputGrad` broadcast along the reduced dimensions.
+ */
+export type ReductionVariant =
+    | { stage: "reduce"; kept: number; reduced: number }
+    | { stage: "partials" }
+    | { stage: "grad"; rank: number };
+
+export function reductionKernelName(op: string, variant: ReductionVariant): string {
+    switch (variant.stage) {
+        case "reduce":
+            return `${op}_k${variant.kept}_r${variant.reduced}`;
+        case "partials":
+            return `${op}_partials`;
+        case "grad":
+            return variant.rank > 0 ? `${op}_strided${variant.rank}_grad` : `${op}_grad`;
+    }
+}
+
+function getReductionKernelSpecs(op: ReductionOpSpec): KernelSpec[] {
+    const specs: KernelSpec[] = [];
+    for (let kept = 0; kept < maxRank; kept++) {
+        for (let reduced = 1; kept + reduced <= maxRank; reduced++) {
+            specs.push(getReductionKernelSpec(op, { stage: "reduce", kept, reduced }));
+        }
+    }
+    specs.push(getReductionKernelSpec(op, { stage: "partials" }));
+    if (op.backward !== undefined) {
+        const backward = parseCode(op.backward);
+        for (let rank = 0; rank <= maxRank; rank++) {
+            specs.push(getReductionGradKernelSpec(op, backward, rank));
+        }
+    }
+    return specs;
+}
+
+/**
+ * Each output is computed by `threads` lanes (config, a power of 2 dividing
+ * the workgroup size) that stride through the reduced elements and are then
+ * combined by a tree in workgroup memory. Lane `i` of output slot `j` is
+ * invocation `i * laneStride + j` within a block of `threads * laneStride`:
+ * with `laneStride` 1 the lanes of an output are adjacent, which coalesces
+ * reads along a unit reduce stride; with `laneStride` equal to the outputs
+ * per workgroup, adjacent invocations work on adjacent outputs, which
+ * coalesces reads along a unit kept stride.
+ *
+ * The reduced elements may be split into `chunks` of `chunkSize`, one per
+ * workgroup column, producing `[outputSize, chunks]` partial results that a
+ * `partials` kernel combines. The final `reduce` step sees `count`, the
+ * number of input elements per output. A `partials` kernel is a reduce
+ * kernel with one kept and one reduced dimension that combines its input
+ * with `combineOp` instead of the op's forward expression.
+ */
+function getReductionKernelSpec(op: ReductionOpSpec, variant: ReductionVariant & { stage: "reduce" | "partials" }): KernelSpec {
+    const partials = variant.stage === "partials";
+    const kept = variant.stage === "reduce" ? variant.kept : 1;
+    const reduced = variant.stage === "reduce" ? variant.reduced : 1;
+    const parameters: KernelParamSpec[] = ["outputSize", "reduceSize", "count", "chunkSize", "chunks"].map(
+        (name) => ({ name, shaderType: "u32" })
+    );
+    const keptCode = stridedOffsetCode(
+        "outputIndex", kept, "keptCoordinate", "keptShape",
+        [{ variable: "keptOffset", stride: "keptStride" }], parameters
+    );
+    const reduceCode = stridedOffsetCode(
+        "r", reduced, "reduceCoordinate", "reduceShape",
+        [{ variable: "reduceOffset", stride: "reduceStride" }], parameters
+    );
+    const initCode = exprCodeToWebGLShader(op.init, { output: "accumulator" });
+    const accumulateCode = partials
+        ? `accumulator = accumulator ${op.combineOp} input[inputIndex]`
+        : exprCodeToWebGLShader(op.forward, { input: "input[inputIndex]", output: "accumulator" });
+    const finishCode = op.reduce === undefined
+        ? ""
+        : exprCodeToWebGLShader(op.reduce, { output: "accumulator", inputSize: "parameters.count" }) + ";";
+    const size = reductionWorkgroupSize;
+    // Barriers must be reached by every invocation, so invalid outputs are
+    // masked rather than returning early.
+    const shader = `
+    let lane = u32(local_id.x / $$laneStride$$u) % $$threads$$u;
+    let slot = local_id.x % $$laneStride$$u + u32(local_id.x / ($$laneStride$$u * $$threads$$u)) * $$laneStride$$u;
+    let outputIndex = global_id.y * u32(${size}u / $$threads$$u) + slot;
+    let chunk = u32(global_id.x / ${size}u);
+    let valid = outputIndex < parameters.outputSize;
+    var ${initCode};
+    if (valid) {
+        ${keptCode}
+        let start = chunk * parameters.chunkSize;
+        let end = min(start + parameters.chunkSize, parameters.reduceSize);
+        for (var r = start + lane; r < end; r += $$threads$$u) {
+            ${reduceCode}
+            let inputIndex = keptOffset + reduceOffset;
+            ${accumulateCode};
+        }
+    }
+    scratch[local_id.x] = accumulator;
+    workgroupBarrier();
+    for (var s = u32($$threads$$u / 2u); s > 0u; s = s >> 1u) {
+        if (lane < s) {
+            scratch[local_id.x] = scratch[local_id.x] ${op.combineOp} scratch[local_id.x + s * $$laneStride$$u];
+        }
+        workgroupBarrier();
+    }
+    if (valid && lane == 0u) {
+        accumulator = scratch[local_id.x];
+        if (parameters.chunks == 1u) {
+            ${finishCode}
+        }
+        output[outputIndex * parameters.chunks + chunk] = accumulator;
+    }`;
     return {
-        name: op.name,
-        config: [
-            {
-                name: "dtype",
-            },
-            {
-                name: "workgroupSize",
-            },
-        ],
-        parameters: [
-            {
-                name: "size",
-                shaderType: "u32",
-            },
-        ],
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "output",
-                shaderType: "array<f32>",
-                size: "workgroupSize",
-            },
-        ],
-        workgroupSize: ["workgroupSize", 1, 1],
-        workgroupCount: [1, 1, 1],
-        shader: shader,
+        name: reductionKernelName(op.name, variant),
+        config: [{ name: "dtype" }, { name: "threads" }, { name: "laneStride" }],
+        parameters,
+        inputs: [{ name: "input", shaderType: "array<f32>" }],
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "outputSize * chunks" }],
+        workgroupVariables: [{ name: "scratch", shaderType: ["array<f32>", size] }],
+        workgroupSize: [size, 1, 1],
+        workgroupCount: ["chunks", `outputSize * threads / ${size}`, 1],
+        shader,
     };
 }
 
-function getReductionGradKernelSpec(
-    op: ReductionOpSpec,
-    backwardExprCode: ExprCode
-): KernelSpec {
-    const backwardShaderCode = exprCodeToWebGLShader(backwardExprCode, {
-        input: "input[index]",
-        output: "output[0]",
-        outputGrad: "outputGrad[0]",
+/**
+ * Elementwise over the input, which may have any strides. `output` and
+ * `outputGrad` are read through strides that are 0 along reduced dimensions.
+ * `inputSize` in the op's backward expression is `count`, the number of input
+ * elements per output.
+ */
+function getReductionGradKernelSpec(op: ReductionOpSpec, backward: ExprNode, rank: number): KernelSpec {
+    const parameters: KernelParamSpec[] = [
+        { name: "size", shaderType: "u32" },
+        { name: "count", shaderType: "u32" },
+    ];
+    const subs: { [name: string]: ExprNode } = {
         inputGrad: "inputGrad[index]",
-        inputSize: "parameters.size",
-    });
+        inputSize: "parameters.count",
+    };
+    const operands = ["input", "output", "outputGrad"];
+    const indexCode = operandIndexCode(rank, operands, parameters, subs);
+    const body = exprNodeToWebGLShader(substituteIdentifiers(backward, subs));
     const shader = `
     let index = global_id.x;
     if (index >= parameters.size) {
         return;
     }
-    ${backwardShaderCode};
-`;
+    ${indexCode}
+    ${body};`;
     return {
-        name: op.name + "_grad",
-        config: [
-            {
-                name: "dtype",
-            },
-            {
-                name: "workgroupSize",
-            },
-        ],
-        parameters: [
-            {
-                name: "size",
-                shaderType: "u32",
-            },
-        ],
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-            {
-                name: "output",
-                shaderType: "array<f32>",
-            },
-            {
-                name: "outputGrad",
-                shaderType: "array<f32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "inputGrad",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: ["workgroupSize", 1, 1],
-        workgroupCount: ["size/workgroupSize", 1, 1],
-        shader: shader,
+        name: reductionKernelName(op.name, { stage: "grad", rank }),
+        config: [{ name: "dtype" }],
+        parameters,
+        inputs: operands.map((name) => ({ name, shaderType: "array<f32>" })),
+        outputs: [{ name: "inputGrad", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [256, 1, 1],
+        workgroupCount: ["size/256", 1, 1],
+        shader,
     };
 }
 
-function getReductionDimKernelSpec(op: ReductionOpSpec): KernelSpec {
-    const initCode = exprCodeToWebGLShader(op.init, {
-        input: "input[inputIndex]",
-        output: "accumulator",
-    });
-    const forwardCode = exprCodeToWebGLShader(op.forward, {
-        input: "input[inputIndex]",
-        output: "accumulator",
-    });
-    const reduceCode =
-        op.reduce === undefined
-            ? ""
-            : exprCodeToWebGLShader(op.reduce, {
-                  input: "input[inputIndex]",
-                  output: "accumulator",
-                  inputSize: "dimN",
-              });
-    let shader = `
-    let outputIndex = global_id.x;
-    if (outputIndex >= parameters.size) {
-        return;
-    }
-    var i = outputIndex;
-    var outputIndex0 = u32(i / parameters.outputStride0);
-    i = i % parameters.outputStride0;
-    var outputIndex1 = u32(i / parameters.outputStride1);
-    i = i % parameters.outputStride1;
-    var outputIndex2 = u32(i / parameters.outputStride2);
-    i = i % parameters.outputStride2;
-    var outputIndex3 = i;
-    let dimN = parameters.inputShape$$dim$$;
-    var ${initCode};
-    for (var dimI = 0u; dimI < dimN; dimI++) {
-        outputIndex$$dim$$ = dimI;
-        let inputIndex =
-            outputIndex0 * parameters.inputStride0 +
-            outputIndex1 * parameters.inputStride1 +
-            outputIndex2 * parameters.inputStride2 +
-            outputIndex3;
-        ${forwardCode};
-    }
-    ${reduceCode};
-    output[outputIndex] = accumulator;
-`;
-    return {
-        name: op.name + "_dim",
-        config: [
-            {
-                name: "dtype",
-            },
-            {
-                name: "dim",
-            },
-            {
-                name: "maxdim",
-            },
-        ],
-        parameters: [
-            {
-                name: "inputShape0",
-                shaderType: "u32",
-            },
-            {
-                name: "inputShape1",
-                shaderType: "u32",
-            },
-            {
-                name: "inputShape2",
-                shaderType: "u32",
-            },
-            {
-                name: "inputShape3",
-                shaderType: "u32",
-            },
-            {
-                name: "inputStride0",
-                shaderType: "u32",
-            },
-            {
-                name: "inputStride1",
-                shaderType: "u32",
-            },
-            {
-                name: "inputStride2",
-                shaderType: "u32",
-            },
-            {
-                name: "inputStride3",
-                shaderType: "u32",
-            },
-            {
-                name: "outputStride0",
-                shaderType: "u32",
-            },
-            {
-                name: "outputStride1",
-                shaderType: "u32",
-            },
-            {
-                name: "outputStride2",
-                shaderType: "u32",
-            },
-            {
-                name: "outputStride3",
-                shaderType: "u32",
-            },
-            {
-                name: "size",
-                shaderType: "u32",
-            },
-        ],
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "output",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        shader: shader,
-    };
-}
