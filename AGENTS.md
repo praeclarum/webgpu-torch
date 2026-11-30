@@ -187,13 +187,10 @@ For hand-written tests of artisanal ops, take expected values from PyTorch rathe
 
 #### Installing PyTorch
 
-`testgen.ts` runs `python3` from `PATH`, and it needs `torch` and `numpy`. Install the CPU build into a venv, because system Python may refuse `pip install` (PEP 668). Do not use default PyPI: it pulls the multi-GB CUDA build, which can fill the disk. If the CPU index fails (it redirects to `download-r2.pytorch.org`, which may not resolve), install the CPU wheel directly from `download.pytorch.org` (adjust `cp312` to your Python version):
+`testgen.ts` runs `python3` from `PATH`, which must be able to import `torch` and `numpy`. Copilot cloud agent sessions have both preinstalled by `.github/workflows/copilot-setup-steps.yml`. Anywhere else, install the CPU build, which is much smaller than the default CUDA build on Linux; use a venv if your system Python refuses `pip install`:
 
 ```sh
-python3 -m venv /tmp/torchvenv
-/tmp/torchvenv/bin/pip install --no-cache-dir numpy torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-  || /tmp/torchvenv/bin/pip install --no-cache-dir numpy "https://download.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl"
-export PATH=/tmp/torchvenv/bin:$PATH
+pip install torch numpy --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
 ```
 
 ## Adding things

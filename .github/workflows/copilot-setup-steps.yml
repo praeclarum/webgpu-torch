@@ -1,0 +1,35 @@
+name: "Copilot Setup Steps"
+
+# Prepares the Copilot cloud agent's Linux environment. Runs on its own when
+# this file changes, and from the Actions tab.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+jobs:
+  # Copilot only picks up a job with this exact name.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      # scripts/testgen.ts runs `python3` and needs torch and numpy. The CPU
+      # index avoids PyPI's multi-GB CUDA build.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install CPU PyTorch
+        run: python3 -m pip install --no-cache-dir torch numpy --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+      - name: Check PyTorch
+        run: python3 -c "import torch, numpy; print(torch.__version__, numpy.__version__)"
