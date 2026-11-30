@@ -1,5 +1,5 @@
 // Generate code from op_spec.ts and op_table.ts
-import { KernelInputSpec, KernelOutputSpec, KernelParamSpec, KernelSpec } from "./kernel";
+import { KernelInputSpec, KernelOutputSpec, KernelParamSpec, KernelSpec, bindingOffsetParameter } from "./kernel";
 import {
     ExprNode,
     exprCodeToWebGLShader,
@@ -82,8 +82,8 @@ function getElementwiseKernelSpecs(op: UnaryOpSpec | BinaryOpSpec): KernelSpec[]
 
 /**
  * Operands are read through per-operand strides (strided variants) or at the
- * flat index (contiguous variants). Outputs, except an in-place `input`, are
- * contiguous and written at the flat index.
+ * flat index (contiguous variants), each from its binding offset. Outputs,
+ * except an in-place `input`, are contiguous and written at the flat index.
  */
 function getElementwiseKernelSpec(
     op: UnaryOpSpec | BinaryOpSpec,
@@ -111,20 +111,20 @@ function getElementwiseKernelSpec(
     const outputs: KernelOutputSpec[] = [];
     let declarations = "";
     if (grad) {
-        subs.inputGrad = "inputGrad[index]";
+        subs.inputGrad = flatElement("inputGrad");
         outputs.push({ name: "inputGrad", shaderType: "array<f32>", size: "size" });
         if (binary && scalar) {
             subs.otherGrad = "otherGrad";
             declarations = "var otherGrad = 0.0;";
         } else if (binary) {
-            subs.otherGrad = "otherGrad[index]";
+            subs.otherGrad = flatElement("otherGrad");
             outputs.push({ name: "otherGrad", shaderType: "array<f32>", size: "size" });
         }
     } else if (inplace) {
         subs.output = subs.input;
         outputs.push({ name: "input", shaderType: "array<f32>", size: "size" });
     } else {
-        subs.output = "output[index]";
+        subs.output = flatElement("output");
         outputs.push({ name: "output", shaderType: "array<f32>", size: "size" });
     }
     const inputs: KernelInputSpec[] = operands
@@ -152,10 +152,16 @@ function getElementwiseKernelSpec(
     };
 }
 
+/** The element of binding `binding` at the flat `index`, counted from its binding offset. */
+function flatElement(binding: string): string {
+    return `${binding}[parameters.${bindingOffsetParameter(binding)} + index]`;
+}
+
 /**
  * Code that splits the flat `index` of a rank-`rank` iteration space into
  * coordinates named `${prefix}{dim}` and declares, for each of `offsets`, a
- * variable holding the dot product of the coordinates with its strides.
+ * variable holding its `base` (`0u` by default) plus the dot product of the
+ * coordinates with its strides.
  * Appends the `${shape}{dim}` and `${stride}{dim}` parameters it reads to
  * `parameters`; the outermost extent is never needed.
  */
@@ -164,7 +170,7 @@ function stridedOffsetCode(
     rank: number,
     prefix: string,
     shape: string,
-    offsets: { variable: string; stride: string }[],
+    offsets: { variable: string; stride: string; base?: string }[],
     parameters: KernelParamSpec[]
 ): string {
     let code = "";
@@ -182,8 +188,8 @@ function stridedOffsetCode(
         }
         coordinates[0] = remaining;
     }
-    for (const { variable, stride } of offsets) {
-        const terms: string[] = [];
+    for (const { variable, stride, base } of offsets) {
+        const terms: string[] = base === undefined ? [] : [base];
         for (let dim = 0; dim < rank; dim++) {
             parameters.push({ name: `${stride}${dim}`, shaderType: "u32" });
             terms.push(`${coordinates[dim]} * parameters.${stride}${dim}`);
@@ -197,7 +203,7 @@ function stridedOffsetCode(
 /**
  * Substitutes each operand with its element at the flat `index` (rank 0) or
  * through `{operand}Stride{dim}` parameters over a rank-`rank` iteration
- * space with `shape{dim}` parameters.
+ * space with `shape{dim}` parameters, counted from its binding offset.
  * @returns the code that computes the operand indices
  */
 function operandIndexCode(
@@ -208,14 +214,18 @@ function operandIndexCode(
 ): string {
     if (rank === 0) {
         for (const operand of operands) {
-            subs[operand] = `${operand}[index]`;
+            subs[operand] = flatElement(operand);
         }
         return "";
     }
     for (const operand of operands) {
         subs[operand] = `${operand}[${operand}Index]`;
     }
-    const offsets = operands.map((operand) => ({ variable: operand + "Index", stride: operand + "Stride" }));
+    const offsets = operands.map((operand) => ({
+        variable: operand + "Index",
+        stride: operand + "Stride",
+        base: `parameters.${bindingOffsetParameter(operand)}`,
+    }));
     return stridedOffsetCode("index", rank, "coordinate", "shape", offsets, parameters);
 }
 
@@ -292,7 +302,7 @@ function getReductionKernelSpec(op: ReductionOpSpec, variant: ReductionVariant &
     );
     const keptCode = stridedOffsetCode(
         "outputIndex", kept, "keptCoordinate", "keptShape",
-        [{ variable: "keptOffset", stride: "keptStride" }], parameters
+        [{ variable: "keptOffset", stride: "keptStride", base: "parameters.inputOffset" }], parameters
     );
     const reduceCode = stridedOffsetCode(
         "r", reduced, "reduceCoordinate", "reduceShape",
@@ -338,7 +348,7 @@ function getReductionKernelSpec(op: ReductionOpSpec, variant: ReductionVariant &
         if (parameters.chunks == 1u) {
             ${finishCode}
         }
-        output[outputIndex * parameters.chunks + chunk] = accumulator;
+        output[parameters.outputOffset + outputIndex * parameters.chunks + chunk] = accumulator;
     }`;
     return {
         name: reductionKernelName(op.name, variant),
@@ -365,7 +375,7 @@ function getReductionGradKernelSpec(op: ReductionOpSpec, backward: ExprNode, ran
         { name: "count", shaderType: "u32" },
     ];
     const subs: { [name: string]: ExprNode } = {
-        inputGrad: "inputGrad[index]",
+        inputGrad: flatElement("inputGrad"),
         inputSize: "parameters.count",
     };
     const operands = ["input", "output", "outputGrad"];

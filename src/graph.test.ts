@@ -2,6 +2,7 @@ import { ComputedNode, GraphNode, KernelNode, ViewNode } from "./graph";
 import type { UntypedStorage } from "./storage";
 import { tensor } from "./ops_artisanal";
 import { Tensor } from "./tensor";
+import { noGrad } from "./autograd";
 
 test("array tensors are source nodes", async () => {
     const x = tensor([1, 2, 3]);
@@ -88,6 +89,82 @@ test("in-place op through a view keeps pending reads of the base", async () => {
     v.add_(tensor([1, 2]));
     expect(await y.toArrayAsync()).toEqual([[2, 2], [2, 2]]);
     expect(await v.toArrayAsync()).toEqual([[2, 3], [2, 3]]);
+    expect(await x.toArrayAsync()).toEqual([[2, 2], [3, 3]]);
+});
+
+test("in-place op through a view of a computed tensor writes the tensor", async () => {
+    const z = tensor([[1, 2], [3, 4]]).mul(1);
+    const w = z.mul(10);
+    z.select(0, 1).add_(z.select(0, 0));
+    expect(await z.toArrayAsync()).toEqual([[1, 2], [4, 6]]);
+    expect(await w.toArrayAsync()).toEqual([[10, 20], [30, 40]]);
+});
+
+test("in-place op keeps pending reads of a detached alias", async () => {
+    const x = tensor({ data: [1, 2], requiresGrad: true });
+    const y = x.detach().mul(2);
+    noGrad(() => x.add_(1));
+    expect(await y.toArrayAsync()).toEqual([2, 4]);
+    expect(await x.detach().toArrayAsync()).toEqual([2, 3]);
+});
+
+test("in-place op keeps pending reads of a source created from the same storage", async () => {
+    for (const x of [tensor([1, 2]), tensor([1, 2]).mul(1)]) {
+        const alias = new Tensor({ data: x.storage, dtype: x.dtype, shape: x.shape });
+        expect(alias.sharesStorageWith(x)).toBe(true);
+        const y = alias.mul(2);
+        x.add_(1);
+        const z = x.mul(2);
+        alias.add_(1);
+        expect(await y.toArrayAsync()).toEqual([2, 4]);
+        expect(await z.toArrayAsync()).toEqual([4, 6]);
+        expect(await alias.toArrayAsync()).toEqual([3, 4]);
+    }
+});
+
+function kernelsRun(f: () => void): string[] {
+    const names: string[] = [];
+    const runNode = KernelNode.prototype.runNode;
+    KernelNode.prototype.runNode = function (this: KernelNode, inputs, alloc) {
+        names.push(this.kernel.spec.name);
+        return runNode.call(this, inputs, alloc);
+    };
+    try {
+        f();
+    } finally {
+        KernelNode.prototype.runNode = runNode;
+    }
+    return names;
+}
+
+test("in-place op reading its own storage reads a copy of what it spans", async () => {
+    const x = tensor([1, 2, 3, 4, 5]);
+    expect(kernelsRun(() => x.narrow(0, 0, 2).add_(x.narrow(0, 2, 2)))).toEqual(["copy"]);
+    expect(await x.toArrayAsync()).toEqual([4, 6, 3, 4, 5]);
+    x.narrow(0, 1, 3).add_(x.narrow(0, 2, 3));
+    expect(await x.toArrayAsync()).toEqual([4, 9, 7, 9, 5]);
+    x.mul_(x);
+    expect(await x.toArrayAsync()).toEqual([16, 81, 49, 81, 25]);
+    expect(kernelsRun(() => x.add_(tensor([1, 1, 1, 1, 1])))).toEqual([]);
+});
+
+test("a dropped result cannot be recomputed after its input is written in place", async () => {
+    const x = tensor([1, 2, 3]);
+    const y = x.mul(2);
+    expect(await y.add(1).toArrayAsync()).toEqual([3, 5, 7]);
+    expect(y.node.node.storageAvailable).toBe(false);
+    x.add_(1);
+    expect(() => y.eager()).toThrow("was modified in place after it was first computed");
+});
+
+test("pending readers are forgotten once they run", async () => {
+    const x = tensor([1, 2, 3]);
+    const y = x.mul(2);
+    const z = x.neg();
+    const pending = () => x.node.storageState.pendingReaders.map((reader) => reader.id);
+    expect(pending()).toEqual([y.node.node.id, z.node.node.id]);
+    expect(await y.toArrayAsync()).toEqual([2, 4, 6]);
+    expect(pending()).toEqual([z.node.node.id]);
 });
 
 test("in-place op without pending reads is visible through views", async () => {
@@ -186,7 +263,8 @@ test("a view keeps its base's storage after the base's last read", async () => {
     const w = v.mul(u.neg());
     expect(z.node.node.refCount).toBe(1);
     expect(countAllocations(w)).toBe(3);
-    expect(z.node.node.storageAvailable).toBe(false);
+    // `v` is read twice, so it is kept, and with it the storage it views.
+    expect(z.node.node.storageAvailable).toBe(true);
     expect(await w.toArrayAsync()).toEqual([[1, 6], [6, 16]]);
 });
 
@@ -300,3 +378,25 @@ test("running a chain of ops on fresh views scales like reusing one view", () =>
     const reusedView = bestRunTime(false, length);
     expect(freshViews).toBeLessThan(3 * reusedView);
 });
+
+test("a kept view keeps the storage it views", async () => {
+    const x = tensor([1, 2, 3]);
+    const v = x.mul(2).narrow(0, 1, 2).eager();
+    expect(kernelsRun(() => x.add_(1))).toEqual([]);
+    expect(kernelsRun(() => v.eager())).toEqual([]);
+    expect(await v.toArrayAsync()).toEqual([4, 6]);
+});
+
+test("writing one output of a kernel in place leaves readers of its other outputs alone", async () => {
+    const a = tensor({ data: [1, 2], requiresGrad: true });
+    const b = tensor({ data: [3, 4], requiresGrad: true });
+    a.mul(b).sum().backward();
+    expect(a.grad!.node.node).toBe(b.grad!.node.node);
+    const y = b.grad!.mul(2);
+    expect(await y.add(1).toArrayAsync()).toEqual([3, 5]);
+    a.grad!.add_(1);
+    expect(a.grad!.sharesStorageWith(b.grad!)).toBe(false);
+    expect(await y.toArrayAsync()).toEqual([2, 4]);
+    expect(await a.grad!.toArrayAsync()).toEqual([4, 5]);
+});
+

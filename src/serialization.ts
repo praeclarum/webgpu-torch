@@ -1,6 +1,7 @@
 import { StateDict } from "./nn_module";
 import { shapeSize } from "./shape";
 import { Dtype, dtypeByteSize } from "./dtype";
+import { stridedDataToFlat } from "./storage";
 
 function dtypeToSafetensorDtype(dtype: Dtype): string {
     switch (dtype) {
@@ -47,10 +48,12 @@ export async function saveSafetensorsAsync(
     begin = 8 + headerBytes.byteLength;
     for (const key in stateDict) {
         const tensor = stateDict[key];
-        const data = (await tensor.storage.toTypedArrayAsync(tensor.dtype)).buffer;
-        const byteSize = shapeSize(tensor.shape) * dtypeByteSize(tensor.dtype);
-        new Uint8Array(result, begin, byteSize).set(new Uint8Array(data));
-        begin += byteSize;
+        const storageData = await tensor.storage.toTypedArrayAsync(tensor.dtype);
+        const data = stridedDataToFlat(storageData, tensor);
+        new Uint8Array(result, begin, data.byteLength).set(
+            new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        );
+        begin += data.byteLength;
     }
     return result;
 }

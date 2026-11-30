@@ -1,4 +1,4 @@
-import type { KernelParamSpec, KernelSpec } from "./kernel";
+import { bindingOffsetParameter, type KernelParamSpec, type KernelSpec } from "./kernel";
 import { reductionWorkgroupSize } from "./opgen";
 import { maxRank } from "./shape";
 
@@ -9,6 +9,7 @@ import { maxRank } from "./shape";
  * column and row, `z` indexes `batch * outputChannels + outputChannel`.
  * Input, weight and bias are read through their tensor strides, so views
  * (transposed, permuted, sliced, broadcast) are read in place.
+ * Each binding is read from its storage offset, so slices are read in place too.
  * Convolution stride and padding are separate from tensor memory strides.
  * Padding only needs the top/left amount; positions outside the input
  * (including any extra bottom/right padding) contribute zero.
@@ -49,7 +50,7 @@ function conv2dKernelSpec(withBias: boolean): KernelSpec {
         inputs.push({ name: "bias", shaderType: "array<f32>" as const });
     }
     const init = withBias
-        ? "bias[outputChannel * parameters.biasStride]"
+        ? "bias[parameters.biasOffset + outputChannel * parameters.biasStride]"
         : "0.0";
     return {
         name: withBias ? "conv2d_bias" : "conv2d",
@@ -87,8 +88,8 @@ function conv2dKernelSpec(withBias: boolean): KernelSpec {
     let inputWidth = i32(parameters.inputWidth);
     var result = ${init};
     for (var inputChannel = 0u; inputChannel < parameters.inputChannels; inputChannel++) {
-        let inputChannelBase = batch * parameters.inputStrideBatch + inputChannel * parameters.inputStrideChannel;
-        let weightChannelBase = outputChannel * parameters.weightStrideOutputChannel + inputChannel * parameters.weightStrideInputChannel;
+        let inputChannelBase = parameters.inputOffset + batch * parameters.inputStrideBatch + inputChannel * parameters.inputStrideChannel;
+        let weightChannelBase = parameters.weightOffset + outputChannel * parameters.weightStrideOutputChannel + inputChannel * parameters.weightStrideInputChannel;
         for (var kernelY = 0u; kernelY < parameters.kernelHeight; kernelY++) {
             let inputY = inputY0 + i32(kernelY);
             if (inputY < 0 || inputY >= inputHeight) {
@@ -108,7 +109,7 @@ function conv2dKernelSpec(withBias: boolean): KernelSpec {
         }
     }
     let outputIndex = ((batch * parameters.outputChannels + outputChannel) * parameters.outputHeight + outputY) * parameters.outputWidth + outputX;
-    output[outputIndex] = result;
+    output[parameters.outputOffset + outputIndex] = result;
 `,
     };
 }
@@ -139,7 +140,8 @@ const mmThreads = 16;
 /**
  * Declares `batchShape{d}` and a batch stride per operand for each of `rank`
  * batch dimensions, and returns code that sets `{operand}Offset` to the
- * element offset of `batch`'s matrix in each operand.
+ * element offset of `batch`'s matrix in each operand, counted from the
+ * operand's binding offset.
  */
 function batchOffsetCode(rank: number, operands: string[], parameters: KernelParamSpec[], batch: string): string {
     for (let d = 1; d < rank; d++) {
@@ -150,7 +152,7 @@ function batchOffsetCode(rank: number, operands: string[], parameters: KernelPar
             parameters.push({ name: `${operand}BatchStride${d}`, shaderType: "u32" });
         }
     }
-    const lines = operands.map((operand) => `var ${operand}Offset = 0u;`);
+    const lines = operands.map((operand) => `var ${operand}Offset = parameters.${bindingOffsetParameter(operand)};`);
     if (rank > 0) {
         lines.push(`var batchRest = ${batch};`);
     }
@@ -245,7 +247,7 @@ function mmKernelSpec(tile: MmTileSize, batchRank: number): KernelSpec {
         }
         workgroupBarrier();
     }
-    let outputOffset = global_id.z * parameters.m * parameters.n;
+    let outputOffset = parameters.outputOffset + global_id.z * parameters.m * parameters.n;
     ${columns.join("\n    ")}
     ${store.join("\n    ")}`;
     return {
@@ -309,7 +311,7 @@ function mvKernelSpec(batchRank: number): KernelSpec {
         workgroupBarrier();
     }
     if (valid && lane == 0u) {
-        output[outputIndex * parameters.chunks + chunk] = scratch[local_id.x];
+        output[parameters.outputOffset + outputIndex * parameters.chunks + chunk] = scratch[local_id.x];
     }`;
     return {
         name: matmulKernelName({ kind: "mv", batchRank }),
@@ -333,71 +335,6 @@ const maxMatmulBatchRank = maxRank - 2;
 export const kernels: { [name: string]: KernelSpec } = {
     conv2d: conv2dKernelSpec(false),
     conv2d_bias: conv2dKernelSpec(true),
-    sumDim: {
-        name: "sumDim",
-        config: [
-            {
-                name: "dtype",
-            },
-            {
-                name: "workgroupSize",
-            },
-        ],
-        parameters: [
-            {
-                name: "size",
-                shaderType: "u32",
-            },
-        ],
-        inputs: [
-            {
-                name: "dimToSum",
-                shaderType: "u32",
-            },
-            {
-                name: "inputShape",
-                shaderType: "vec3<u32>",
-            },
-            {
-                name: "inputStrides",
-                shaderType: "vec3<u32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "output",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: ["workgroupSize", "workgroupSize", "workgroupSize"],
-        workgroupCount: [1, 1, 1],
-        shader: `
-        // Global index flattening for the reformatted 3D tensor
-        var flatGlobalId: u32 = global_id.x * parameters.inputStrides.x + global_id.y * parameters.inputStrides.y + global_id.z * parameters.inputStrides.z;
-    
-        // Initialize sum
-        var sum: f32 = 0.0;
-    
-        let numReductions: u32 = parameters.inputShape.y;
-    
-        // Sum reduction
-        for (var i: u32 = 0; i < numReductions; i = i + 1) {
-            // Compute the input index by adding the reduction offset to the current flat global index
-            var dataIndex: u32 = flatGlobalId + i * parameters.inputStrides.y;
-    
-            if (dataIndex < input.length()) {
-                // Accumulate the input value into sum
-                sum = sum + input[dataIndex];
-            }
-        }
-    
-        // Write the reduced sum value to output tensor
-        if (flatGlobalId < output.length()) {
-            output[flatGlobalId] = sum;
-        }
-    `
-    },
     uniform_: {
         name: "uniform_",
         config: [
@@ -451,7 +388,7 @@ export const kernels: { [name: string]: KernelSpec } = {
         let r = z1 ^ z2 ^ z3 ^ z4;
         let u = f32(u32(r)) * 2.3283064365387e-10;
 
-        output[outputIndex] = parameters.lowerBound + u * (parameters.upperBound - parameters.lowerBound);
+        output[parameters.outputOffset + outputIndex] = parameters.lowerBound + u * (parameters.upperBound - parameters.lowerBound);
     `
     }
 };

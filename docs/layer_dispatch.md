@@ -16,6 +16,7 @@ Dispatch has one job: **given an op and its operands, select the fastest special
 - **Selection is data-driven and testable.** Variant names come from one naming function per family, shared by the kernel definitions and dispatch; never derive or parse kernel names with `slice` or suffix stripping. Layout analysis (broadcasting plus merging dimensions that are contiguous across *all* operands) lives in `shape.ts` and is shared by every family.
 - **No semantics.** Dispatch holds no op math, no autograd, and no shape validation beyond what selection needs. Those belong to the op table, artisanal kernels, and autograd functions.
 - **Cheap on the host.** Dispatch runs on every op call. Keep it allocation-light, and never read back from the GPU to decide.
+- **Storage offsets are not dispatch's concern.** Kernels index every binding from a per-binding offset parameter that the graph fills from each tensor's view (see "Binding offsets" in `AGENTS.md`). Layout analysis ignores offsets, so a contiguous slice selects the contiguous kernel.
 
 ## Reductions
 

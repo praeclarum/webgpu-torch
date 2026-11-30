@@ -390,14 +390,19 @@ export class Module {
     }
 }
 
+/**
+ * A tensor that a `Module` trains. It shares the storage of `data`, as in
+ * PyTorch, as a new source, so it does not keep the graph that computed
+ * `data`.
+ */
 export class Parameter extends Tensor {
     constructor(data: Tensor, requiresGrad: boolean = true) {
-        data = data; // || empty(0);
         super({
             data: data.storage,
             dtype: data.dtype,
             shape: data.shape,
             strides: data.strides,
+            storageOffset: data.storageOffset,
             requiresGrad,
             device: data.device,
         });

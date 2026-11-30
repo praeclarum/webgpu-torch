@@ -345,8 +345,8 @@ test("create with scalar and shape [1]", async () => {
     expect(await x.toArrayAsync()).toEqual([42]);
 });
 
-function stridedView(t: Tensor, shape: number[], strides: number[]): Tensor {
-    return new Tensor(new ViewNode(t.node, shape, strides).getOutputRef(0));
+function stridedView(t: Tensor, shape: number[], strides: number[], storageOffset: number = 0): Tensor {
+    return new Tensor(new ViewNode(t.node, { shape, strides, storageOffset }).getOutputRef(0));
 }
 
 // conv2d expected values below were computed with PyTorch (torch.nn.functional.conv2d).

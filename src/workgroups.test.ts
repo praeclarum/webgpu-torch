@@ -114,6 +114,18 @@ test("folded conv2d", async () => {
     await expectFoldedSame(() => conv2d(data([1, 3, 16, 16]), data([4, 3, 3, 3])));
 });
 
+test("folded kernels read and write views at storage offsets", async () => {
+    await expectFoldedSame(() => data([1100]).narrow(0, 37, 1000).exp());
+    await expectFoldedSame(() => data([40, 31]).narrow(1, 3, 27).mul(data([27])));
+    await expectFoldedSame(() => data([600, 9]).narrow(1, 1, 7).sum(1));
+    await expectFoldedSame(() => mm(data([60, 50]).narrow(0, 7, 50), data([50, 70]).narrow(1, 5, 60)));
+    await expectFoldedSame(() => {
+        const x = data([1200]);
+        x.narrow(0, 100, 1000).add_(data([1000]));
+        return x;
+    });
+});
+
 test("folded uniform_ fills every element", async () => {
     const x = await withWorkgroupMaxCount(3, () => zeros([3000]).uniform_(2, 3).toArrayAsync());
     expect((x as number[]).every((v) => v >= 2 && v < 3)).toBe(true);

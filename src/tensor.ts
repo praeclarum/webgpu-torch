@@ -1,7 +1,16 @@
 import type { Device, Deviceish } from "./device";
 import { getDevice } from "./devices";
-import { Shape, Strides, defaultStrides, maxRank, shapeSize, shapesAreEqual } from "./shape";
-import { ones } from "./factories";
+import {
+    Shape,
+    Strides,
+    StridedView,
+    TensorIndex,
+    defaultStrides,
+    maxRank,
+    shapeSize,
+    stridedShapeIsDense,
+} from "./shape";
+import { empty, ones } from "./factories";
 import { ATypedArray, Dtype, getDtype } from "./dtype";
 import {
     TensorArrayData,
@@ -15,7 +24,7 @@ import { shaderTypeToDtype, type KernelConfigInput, type KernelParamsInput } fro
 import * as ops from "./ops_opgen";
 import * as aops from "./ops_artisanal";
 import { TensorBase } from "./tensor_base";
-import { GraphNode, SourceNode, ComputedNode, GraphNodeOutputRef, GraphNodeOutputSpec, KernelNode, ViewNode } from "./graph";
+import { GraphNode, SourceNode, GraphNodeOutputRef, GraphNodeOutputSpec, KernelNode, ViewNode, writeInPlace } from "./graph";
 import { getSeed } from "./random";
 import { viewBackward, expandBackward } from "./functions_artisanal";
 import { elementwiseInplace } from "./dispatch_elementwise";
@@ -31,6 +40,8 @@ export type TensorSpec = {
     device?: Deviceish;
     shape?: Shape;
     strides?: Strides;
+    /** The element at which the tensor starts in `data`, when `data` is an `UntypedStorage`. */
+    storageOffset?: number;
 };
 
 export class Tensor extends TensorBase {
@@ -40,6 +51,7 @@ export class Tensor extends TensorBase {
     private _dtype: Dtype;
     private _shape: Shape;
     private _strides: Strides;
+    private _storageOffset: number = 0;
 
     private _requiresGrad: boolean = false;
     private _gradFunc: GradientFunction | null;
@@ -63,6 +75,13 @@ export class Tensor extends TensorBase {
     }
     get strides(): Strides {
         return this._strides;
+    }
+    /**
+     * The element of `storage` at which this tensor starts. Views such as
+     * `narrow` and `select` share their input's storage at an offset.
+     */
+    get storageOffset(): number {
+        return this._storageOffset;
     }
     get ndim(): number {
         return this._shape.length;
@@ -128,27 +147,29 @@ export class Tensor extends TensorBase {
             this._dtype = dt;
             this._shape = [];
             this._strides = [];
-            this._node = (new SourceNode(array.storage, this._dtype, this._shape, this._strides)).getOutputRef(0);
+            this._node = (new SourceNode(array.storage, this._dtype, this)).getOutputRef(0);
         } else if (arrayOrSpec instanceof Array) {
             const array = newTypedArrayFromArray(arrayOrSpec, dt, d);
             // this._storage = array.storage;
             this._dtype = dt;
             this._shape = array.shape;
             this._strides = array.strides;
-            this._node = (new SourceNode(array.storage, this._dtype, this._shape, this._strides)).getOutputRef(0);
+            this._node = (new SourceNode(array.storage, this._dtype, this)).getOutputRef(0);
         } else if (arrayOrSpec instanceof Uint8Array) {
             const shape = [arrayOrSpec.length];
             const array = newStorageFromATypedArray(arrayOrSpec, shape, dt, d);
             this._dtype = dt;
             this._shape = array.shape;
             this._strides = array.strides;
-            this._node = (new SourceNode(array.storage, this._dtype, this._shape, this._strides)).getOutputRef(0);
+            this._node = (new SourceNode(array.storage, this._dtype, this)).getOutputRef(0);
         } else if (arrayOrSpec.hasOwnProperty("node") && (arrayOrSpec as any).node instanceof GraphNode) {
             const noder = arrayOrSpec as GraphNodeOutputRef;
             const spec = noder.node.outputs[noder.outputIndex];
+            d = noder.node.device;
             this._dtype = spec.dtype;
             this._shape = spec.shape;
             this._strides = spec.strides;
+            this._storageOffset = spec.storageOffset;
             this._node = noder;
         } else if (arrayOrSpec.hasOwnProperty("data")) {
             const jdata = arrayOrSpec as TensorSpec;
@@ -183,10 +204,11 @@ export class Tensor extends TensorBase {
                 }
                 this._shape = jdata.shape || [];
                 this._strides = jdata.strides || defaultStrides(this._shape);
+                this._storageOffset = jdata.storageOffset ?? 0;
             } else {
                 throw new Error("Cannot create tensor from data with type " + jdata.data.constructor.name);
             }
-            this._node = (new SourceNode(storage, this._dtype, this._shape, this._strides)).getOutputRef(0);
+            this._node = (new SourceNode(storage, this._dtype, this)).getOutputRef(0);
         } else {
             throw new Error(
                 "Invalid data type for Tensor constructor. Expected an array of values or a json object with a 'data' property."
@@ -211,7 +233,7 @@ export class Tensor extends TensorBase {
     }
     async toArrayAsync(): Promise<TensorArrayData | number> {
         const data = await this.storage.toTypedArrayAsync(this.dtype);
-        return flatDataToArray(data, this.shape, this.strides);
+        return flatDataToArray(data, this);
     }
 
     /** Eagerly compute this tensor if it is lazy.
@@ -222,16 +244,31 @@ export class Tensor extends TensorBase {
         return this;
     }
 
+    /**
+     * A view of this tensor's elements with a new `shape` and `strides`, for
+     * views that keep every element, such as `reshape` and `transpose`.
+     * `backward` maps the view's gradient to this tensor's.
+     */
     withShape(shape: Shape, strides: Strides, backward: GradientFunction = viewBackward): Tensor {
-        if (shape.length > maxRank) {
-            throw new Error(`Tensor views support at most ${maxRank} dimensions`);
-        }
         if (shapeSize(shape) != shapeSize(this.shape)) {
             throw new Error(
                 `Cannot reshape tensor of size ${this.shape} to ${shape}`
             );
         }
-        const node = new ViewNode(this.node, shape, strides);
+        return this.withView({ shape, strides, storageOffset: this.storageOffset }, backward);
+    }
+
+    /**
+     * A view of this tensor's storage with the geometry `view`; every view
+     * op goes through here. Nothing is copied: in-place writes through
+     * either tensor are visible through the other. `backward` maps the
+     * view's gradient to this tensor's; its context has `inputShape`.
+     */
+    withView(view: StridedView, backward: GradientFunction): Tensor {
+        if (view.shape.length > maxRank) {
+            throw new Error(`Tensor views support at most ${maxRank} dimensions`);
+        }
+        const node = new ViewNode(this.node, view);
         const output = new Tensor(node.getOutputRef(0));
         output.requiresGrad = this.requiresGrad;
         if (shouldCreateGradient(this)) {
@@ -242,6 +279,15 @@ export class Tensor extends TensorBase {
         return output;
     }
 
+    /**
+     * Runs the kernel `name` now, writing this tensor in place through its
+     * view: the output binding is this tensor's storage, so the write is
+     * visible through every view of it. `additionalInputs` are bound to the
+     * kernel's inputs and must not share this tensor's storage, because
+     * WebGPU forbids binding a buffer for writing and reading in one
+     * dispatch; copy them first. Pending kernels that read this storage run
+     * first, so they see the old values; see `writeInPlace`.
+     */
     runKernelInplace(
         name: string,
         config: KernelConfigInput,
@@ -251,36 +297,31 @@ export class Tensor extends TensorBase {
         if (this.requiresGrad && isGradEnabled()) {
             throw new Error(`A tensor that requires a gradient cannot be used in an in-place operation`);
         }
-        const owner = this._node.node.storageOwner;
-        const readsOverlap = additionalInputs.some((t) =>
-            t._node.node.storageOwner === owner &&
-            !(shapesAreEqual(t.shape, this.shape) && shapesAreEqual(t.strides, this.strides)));
-        if (owner.pendingReaders > 0 || readsOverlap) {
-            // Run out of place into a new contiguous node so pending kernels
-            // that read the old storage, and overlapping operands, see the
-            // old values.
-            const nameWithoutTrailing_ = name.endsWith("_") ? name.slice(0, -1) : name;
-            const kernel = this.device.getKernel(nameWithoutTrailing_, config);
-            const inputs = [this, ...additionalInputs];
-            kernel.checkDtypes(inputs, []);
-            const inputRefs = inputs.map((t) => t._node);
-            const outputSpecs: GraphNodeOutputSpec[] = [{
-                shape: this.shape,
-                dtype: this.dtype,
-                strides: defaultStrides(this.shape),
-            }];
-            const node = new KernelNode(kernel, inputRefs, params, outputSpecs);
-            this._node = node.getOutputRef(0);
-            this._strides = outputSpecs[0].strides;
+        const kernel = this.device.getKernel(name, config);
+        kernel.checkDtypes(additionalInputs, [this]);
+        if (additionalInputs.some((t) => this.sharesStorageWith(t))) {
+            throw new Error(`Kernel "${name}" cannot read the storage it writes in place; copy the operand first`);
         }
-        else {
-            const kernel = this.device.getKernel(name, config);
-            kernel.checkDtypes(additionalInputs, [this]);
-            const inputBuffers = additionalInputs.map((t) => t.storage);
-            kernel.run(inputBuffers, params, [this.storage]);
-        }
+        const boundParams = kernel.bindParameters(
+            params,
+            additionalInputs.map((t) => t.storageOffset),
+            [this.storageOffset]
+        );
+        writeInPlace(this._node, additionalInputs.map((t) => t._node), (output, inputStorages) => {
+            kernel.run(inputStorages, boundParams, [output]);
+        });
         return this;
     }
+    /** True if `other` uses this tensor's storage, so writing one may change the other. */
+    sharesStorageWith(other: Tensor): boolean {
+        return this._node.storageState === other._node.storageState;
+    }
+    /**
+     * Creates a lazy node running the kernel `name` on this tensor and
+     * `additionalInputs`, which may be views at any storage offset, into
+     * new contiguous outputs of the given shapes (or of the given tensors'
+     * shapes and strides).
+     */
     runKernel(
         name: string,
         config: KernelConfigInput,
@@ -291,77 +332,32 @@ export class Tensor extends TensorBase {
         if (outputs.length === 0) {
             throw new Error(`Cannot run kernel "${name}" without any outputs`);
         }
-        const d = this.device;
-        const kernel = d.getKernel(name, config);
+        const kernel = this.device.getKernel(name, config);
         const outputsAreTensors = outputs[0] instanceof Tensor;
         const inputs = [this, ...additionalInputs];
         kernel.checkDtypes(inputs, outputsAreTensors ? (outputs as Tensor[]) : []);
-        const lazy = true;
-        if (lazy) {
-            const inputRefs = inputs.map((t) => t._node);
-            const outputSpecs: GraphNodeOutputSpec[] = [];
-            for (let i = 0; i < outputs.length; i++) {
-                const output = outputs[i];
-                if (output instanceof Tensor) {
-                    outputSpecs.push({
-                        shape: output.shape,
-                        dtype: output.dtype,
-                        strides: output.strides,
-                    });
+        const outputSpecs: GraphNodeOutputSpec[] = outputs.map((output, i) =>
+            output instanceof Tensor
+                ? { shape: output.shape, dtype: output.dtype, strides: output.strides, storageOffset: 0 }
+                : {
+                    shape: output,
+                    dtype: shaderTypeToDtype(kernel.spec.outputs[i].shaderType),
+                    strides: defaultStrides(output),
+                    storageOffset: 0,
                 }
-                else {
-                    outputSpecs.push({
-                        shape: output,
-                        dtype: shaderTypeToDtype(kernel.spec.outputs[i].shaderType),
-                        strides: defaultStrides(output),
-                    });
-                }
-            }
-            const node = new KernelNode(kernel, inputRefs, params, outputSpecs);
-            return outputs.map((output, i) => new Tensor(node.getOutputRef(i)));
-        }
-        else {
-            const inputStorages = [
-                this.storage,
-                ...additionalInputs.map((t) =>t.storage),
-            ];
-            const providedOutputStorages = outputsAreTensors ? (outputs as Tensor[]).map((t) =>
-                t.storage) : undefined;
-            const outputStorages = kernel.run(inputStorages, params, providedOutputStorages);
-            if (outputsAreTensors) {
-                return outputs as Tensor[];
-            }
-            else {
-                if (outputStorages.length !== outputs.length) {
-                    throw new Error(
-                        `Expected ${outputs.length} output buffers (given the provided outputShapes to runKernel), but got ${outputStorages.length} output buffers when running the kernel "${name}".`
-                    );
-                }
-                return outputStorages.map(
-                    (outputBuffer, i) => {
-                        return new Tensor({
-                            data: outputBuffer as UntypedStorage,
-                            dtype: this.dtype,
-                            shape: (outputs as Shape[])[i],
-                            strides: defaultStrides((outputs as Shape[])[i]),
-                            device: this.device,
-                        });
-                    }
-                );
-            }
-        }
+        );
+        const node = new KernelNode(kernel, inputs.map((t) => t._node), params, outputSpecs);
+        return outputs.map((output, i) => new Tensor(node.getOutputRef(i)));
     }
 
+    /**
+     * This tensor without a gradient function or gradient: a view of the
+     * same storage, computed now.
+     */
     detach(): Tensor {
         if (this._requiresGrad || this._gradFunc) {
-            return new Tensor({
-                data: this.storage,
-                dtype: this.dtype,
-                requiresGrad: false,
-                shape: this.shape,
-                strides: this.strides,
-                device: this.device,
-            });
+            this.eager();
+            return new Tensor(new ViewNode(this.node, this).getOutputRef(0));
         }
         return this;
     }
@@ -420,6 +416,17 @@ export class Tensor extends TensorBase {
         }
     }
 
+    /** Copies `src`, which must broadcast to this tensor's shape, into this tensor. */
+    copy_(src: Tensor): Tensor {
+        return elementwiseInplace("assign", this, src);
+    }
+    /** Fills this tensor with `value`. */
+    fill_(value: number): Tensor {
+        return elementwiseInplace("assign", this, value);
+    }
+    zero_(): Tensor {
+        return this.fill_(0);
+    }
     expand(shape: Shape): Tensor {
         if (shape.length < this.ndim || shape.length > maxRank) {
             throw new Error(`Expand requires at least the input rank and at most ${maxRank} dimensions`);
@@ -441,15 +448,16 @@ export class Tensor extends TensorBase {
                 newStrides[dim] = this.strides[inputDim];
             }
         }
-        const node = new ViewNode(this.node, newShape, newStrides);
-        const output = new Tensor(node.getOutputRef(0));
-        output.requiresGrad = this.requiresGrad;
-        if (shouldCreateGradient(this)) {
-            const ctx = new GradientContext([this]);
-            ctx.inputShape = this.shape.slice();
-            output.setGradientFunction(ctx, expandBackward);
-        }
-        return output;
+        return this.withView({ shape: newShape, strides: newStrides, storageOffset: this.storageOffset }, expandBackward);
+    }
+    asStrided(size: Shape, stride: Strides, storageOffset?: number): Tensor {
+        return aops.asStrided(this, size, stride, storageOffset);
+    }
+    chunk(chunks: number, dim: number = 0): Tensor[] {
+        return aops.chunk(this, chunks, dim);
+    }
+    diagonal(offset: number = 0, dim1: number = 0, dim2: number = 1): Tensor {
+        return aops.diagonal(this, offset, dim1, dim2);
     }
     flatten(startDim: number = 0, endDim: number = -1): Tensor {
         return aops.flatten(this, startDim, endDim);
@@ -457,6 +465,48 @@ export class Tensor extends TensorBase {
     /** Gathers values along an axis specified by dim. */
     gather(dim: number, index: Tensor): Tensor {
         return aops.gather(this, dim, index);
+    }
+    /**
+     * Indexes this tensor like Python's `x[indices]` with basic indexing, which
+     * JavaScript has no syntax for. There is one entry per dimension, in order;
+     * dimensions without an entry are kept whole. Entries are typed values,
+     * never strings to parse:
+     *
+     * | Entry | Python | Effect on its dimension |
+     * | --- | --- | --- |
+     * | integer `i` | `i` | selects element `i` and removes the dimension |
+     * | `[start, stop]` | `start:stop` | keeps the elements from `start` up to, but not including, `stop` |
+     * | `[start, stop, step]` | `start:stop:step` | keeps every `step`th of those elements |
+     * | `[]` | `:` | keeps the whole dimension |
+     * | `null` | `None` | inserts a new dimension of size 1 |
+     * | `"..."` | `...` | stands for every dimension that no other entry indexes; at most one |
+     *
+     * In a slice, `null` stands for a part that is left out: `[1, null]` is
+     * `1:`, `[null, -1]` is `:-1` and `[null, null, 2]` is `::2`. Integers and
+     * slice bounds may be negative to count from the end. Slice bounds are
+     * clamped to the dimension, so a slice may be empty; an integer out of
+     * range is an error. The step must be positive. A one-element `[n]` is
+     * rejected, because it could mean `:n` or `n:`.
+     *
+     * ```ts
+     * x.index(0)                       // x[0]
+     * x.index([1, null])               // x[1:]
+     * x.index([], [null, -1])          // x[:, :-1]
+     * x.index("...", [null, null, 2])  // x[..., ::2]
+     * x.index(0, null, [1, 4])         // x[0, None, 1:4]
+     * x.index([], [], pos).copy_(k)    // x[:, :, pos] = k
+     * ```
+     *
+     * The result is a view sharing this tensor's storage, so nothing is copied and
+     * writing the result in place writes this tensor, as in the last example.
+     * Annotate an index kept in a variable as a `Slice` or a `TensorIndex`.
+     * See `docs/slicing.md`.
+     *
+     * @param indices one `TensorIndex` for each dimension to index: an integer, a `Slice`, `null` or `"..."`
+     * @returns a view of the indexed elements
+     */
+    index(...indices: TensorIndex[]): Tensor {
+        return aops.index(this, ...indices);
     }
     matmul(other: Tensor): Tensor {
         return aops.matmul(this, other);
@@ -467,6 +517,9 @@ export class Tensor extends TensorBase {
     mm(other: Tensor): Tensor {
         return aops.mm(this, other);
     }
+    narrow(dim: number, start: number, length: number): Tensor {
+        return aops.narrow(this, dim, start, length);
+    }
     numel(): number {
         return aops.numel(this);
     }
@@ -476,16 +529,36 @@ export class Tensor extends TensorBase {
     reshapeAs(other: Tensor): Tensor {
         return aops.reshape(this, other.shape);
     }
+    select(dim: number, index: number): Tensor {
+        return aops.select(this, dim, index);
+    }
+    slice(dim: number = 0, start: number | null = null, end: number | null = null, step: number = 1): Tensor {
+        return aops.slice(this, dim, start, end, step);
+    }
+    split(splitSizeOrSections: number | number[], dim: number = 0): Tensor[] {
+        return aops.split(this, splitSizeOrSections, dim);
+    }
     squeeze(dim?: number|number[]): Tensor {
         return aops.squeeze(this, dim);
     }
     t(): Tensor {
         return aops.t(this);
     }
+    tensorSplit(indicesOrSections: number | number[], dim: number = 0): Tensor[] {
+        return aops.tensorSplit(this, indicesOrSections, dim);
+    }
     transpose(dim0: number, dim1: number): Tensor {
         return aops.transpose(this, dim0, dim1);
     }
+    unbind(dim: number = 0): Tensor[] {
+        return aops.unbind(this, dim);
+    }
     uniform_(lowerBound: number, upperBound: number): Tensor {
+        // The kernel fills a block of storage, so a view with gaps is filled
+        // through a contiguous temporary.
+        if (!stridedShapeIsDense(this)) {
+            return this.copy_(empty(this.shape, this.dtype, this.device).uniform_(lowerBound, upperBound));
+        }
         const params = {
             size: shapeSize(this.shape),
             seed: getSeed(),
@@ -503,10 +576,6 @@ export class Tensor extends TensorBase {
     viewAs(other: Tensor): Tensor {
         return aops.view(this, other.shape);
     }
-    zero_(): Tensor {
-        throw new Error("Tensor zero_ is not implemented");
-    }
-
     // Codegen marker
     /**
     * ![Plot of abs and its gradient](../../plots/abs.svg)

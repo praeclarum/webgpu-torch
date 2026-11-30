@@ -322,7 +322,7 @@ function valueToArray(value: ONNXValue): StructuredArray {
         }
         const data = (storage as ArrayBufferStorage).getTypedArray(value.dtype);
         return {
-            data: flatDataToArray(data, value.shape, value.strides),
+            data: flatDataToArray(data, value),
             dtype: value.dtype,
             shape: value.shape,
         };

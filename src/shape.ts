@@ -13,6 +13,213 @@ export interface StridedShape {
     strides: Strides;
 }
 
+/**
+ * A strided view of storage, as in PyTorch: the element at index `i` is
+ * stored `storageOffset + Σ i[d] * strides[d]` elements from the start of
+ * the storage. Views share storage, so slicing only changes the geometry.
+ */
+export interface StridedView extends StridedShape {
+    storageOffset: number;
+}
+
+/**
+ * The first and last storage elements that `view` addresses, or null if it
+ * has no elements.
+ */
+export function stridedViewExtent(view: StridedView): [number, number] | null {
+    let first = view.storageOffset;
+    let last = view.storageOffset;
+    for (let dim = 0; dim < view.shape.length; dim++) {
+        if (view.shape[dim] === 0) {
+            return null;
+        }
+        const span = (view.shape[dim] - 1) * view.strides[dim];
+        if (span < 0) {
+            first += span;
+        } else {
+            last += span;
+        }
+    }
+    return [first, last];
+}
+
+/**
+ * The view of `length` elements of `dim` from `start`. Arguments must be
+ * canonical: `0 <= start <= start + length <= view.shape[dim]`.
+ */
+export function narrowView(view: StridedView, dim: number, start: number, length: number): StridedView {
+    return sliceView(view, dim, start, length, 1);
+}
+
+/** The view of every `step`th of `length` elements of `dim` from `start`. Arguments must be canonical. */
+export function sliceView(view: StridedView, dim: number, start: number, length: number, step: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape[dim] = length;
+    strides[dim] *= step;
+    return { shape, strides, storageOffset: view.storageOffset + start * view.strides[dim] };
+}
+
+/** The view of element `index` of `dim`, which is removed. Arguments must be canonical. */
+export function selectView(view: StridedView, dim: number, index: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape.splice(dim, 1);
+    strides.splice(dim, 1);
+    return { shape, strides, storageOffset: view.storageOffset + index * view.strides[dim] };
+}
+
+/** The view with a new size-1 dimension at `dim`, which must be in `[0, rank]`. */
+export function unsqueezeView(view: StridedView, dim: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape.splice(dim, 0, 1);
+    strides.splice(dim, 0, dim < view.shape.length ? view.shape[dim] * view.strides[dim] : 1);
+    return { shape, strides, storageOffset: view.storageOffset };
+}
+
+/**
+ * A range of a dimension, like the Python slice `start:stop:step`:
+ * `[start, stop]` or `[start, stop, step]`, with `null` for a part that is
+ * left out, or `[]` for the whole dimension. `[1, null]` is `1:`,
+ * `[null, -1]` is `:-1`, `[1, 4]` is `1:4` and `[null, null, 2]` is `::2`.
+ * Bounds may be negative to count from the end and are clamped to the
+ * dimension; the step must be positive, as in PyTorch.
+ */
+export type Slice =
+    | readonly []
+    | readonly [start: number | null, stop: number | null]
+    | readonly [start: number | null, stop: number | null, step: number | null];
+
+/**
+ * One entry of a basic index, like an entry of Python's `tensor[...]`: an
+ * integer selects an element of its dimension, which is removed; a `Slice`
+ * keeps a range of its dimension; `null` inserts a dimension of size 1; and
+ * `"..."` stands for every dimension that no other entry indexes.
+ */
+export type TensorIndex = number | Slice | null | "...";
+
+/**
+ * Canonicalizes `index` into dimension `dim` of `size` elements, which may
+ * be negative to count from the end.
+ */
+export function canonicalizeIndex(size: number, index: number, dim: number): number {
+    check(Number.isInteger(index), () => `index must be an integer, got ${index}`);
+    check(index >= -size && index < size, () => `index ${index} is out of bounds for dimension ${dim} with size ${size}`);
+    return index < 0 ? index + size : index;
+}
+
+/**
+ * The elements of a dimension of `size` that `slice` keeps, resolved like
+ * Python's `slice.indices`: every `step`th of `length` elements from `start`.
+ */
+export function sliceRange(size: number, slice: Slice): { start: number; length: number; step: number } {
+    const parts: readonly (number | null | undefined)[] = slice;
+    check(
+        [0, 2, 3].includes(parts.length) && parts.every((part) => part == null || Number.isInteger(part)),
+        () => `Invalid slice ${describeIndex(slice)}: expected [], [start, stop] or [start, stop, step] of integers, with null for a part that is left out`
+    );
+    const step = parts[2] ?? 1;
+    check(step > 0, () => "slice step must be positive");
+    const bound = (part: number | null | undefined, missing: number, lowest: number) =>
+        part == null ? missing : Math.min(Math.max(part < 0 ? part + size : part, lowest), size);
+    const start = bound(parts[0], 0, 0);
+    const stop = bound(parts[1], size, start);
+    return { start, length: Math.ceil((stop - start) / step), step };
+}
+
+/**
+ * The view that `indices` select from `view`, like Python's
+ * `tensor[indices]` with basic indexing. Entries index the dimensions in
+ * order; dimensions without an entry are kept whole.
+ */
+export function indexView(view: StridedView, indices: readonly TensorIndex[]): StridedView {
+    const rank = view.shape.length;
+    const ellipses = indices.filter((entry) => entry === "...").length;
+    check(ellipses <= 1, () => "an index can only have a single ellipsis ('...')");
+    const indexed = indices.filter((entry) => entry !== null && entry !== "...").length;
+    check(indexed <= rank, () => `too many indices for tensor of dimension ${rank}`);
+    // `dim` is the dimension of the view being built that the next entry
+    // indexes, which is dimension `inputDim` of the input.
+    let dim = 0;
+    let inputDim = 0;
+    for (const entry of indices) {
+        if (entry === "...") {
+            dim += rank - indexed;
+            inputDim += rank - indexed;
+        } else if (entry === null) {
+            view = unsqueezeView(view, dim++);
+        } else if (typeof entry === "number") {
+            view = selectView(view, dim, canonicalizeIndex(view.shape[dim], entry, inputDim++));
+        } else if (Array.isArray(entry)) {
+            const { start, length, step } = sliceRange(view.shape[dim], entry);
+            view = sliceView(view, dim++, start, length, step);
+            inputDim++;
+        } else {
+            throw new Error(
+                `Invalid index ${describeIndex(entry)}: expected an integer, a slice such as [1, null] or [null, -1, 2], null or "..."`
+            );
+        }
+    }
+    return view;
+}
+
+/** An index entry as it would be written, for error messages; the entry may be of any type. */
+function describeIndex(entry: unknown): string {
+    if (Array.isArray(entry)) {
+        return `[${entry.map(describeIndex).join(", ")}]`;
+    }
+    return typeof entry === "string" ? `"${entry}"` : String(entry);
+}
+
+/**
+ * True if no two indices of the shape address the same element: ordered by
+ * stride, each dimension steps past everything the dimensions inside it span.
+ */
+export function stridedShapeIsNonOverlapping(stridedShape: StridedShape): boolean {
+    const { shape, strides } = stridedShape;
+    if (shape.some((size) => size === 0)) {
+        return true;
+    }
+    const dims = shape.map((_, dim) => dim).filter((dim) => shape[dim] > 1);
+    dims.sort((a, b) => strides[a] - strides[b]);
+    let span = 0;
+    for (const dim of dims) {
+        if (strides[dim] <= span) {
+            return false;
+        }
+        span += (shape[dim] - 1) * strides[dim];
+    }
+    return true;
+}
+
+/**
+ * The view of the diagonal of the `dim1`, `dim2` planes, `offset` above the
+ * main diagonal, as a new last dimension; both dimensions are removed.
+ * Dimensions must be canonical and distinct.
+ */
+export function diagonalView(view: StridedView, offset: number, dim1: number, dim2: number): StridedView {
+    const size1 = view.shape[dim1];
+    const size2 = view.shape[dim2];
+    const length = Math.max(0, offset >= 0 ? Math.min(size1, size2 - offset) : Math.min(size1 + offset, size2));
+    let storageOffset = view.storageOffset;
+    // As in PyTorch, an empty diagonal stays at the start of its input.
+    if (length > 0) {
+        storageOffset += offset >= 0 ? offset * view.strides[dim2] : -offset * view.strides[dim1];
+    }
+    const shape: Shape = [];
+    const strides: Strides = [];
+    for (let dim = 0; dim < view.shape.length; dim++) {
+        if (dim !== dim1 && dim !== dim2) {
+            shape.push(view.shape[dim]);
+            strides.push(view.strides[dim]);
+        }
+    }
+    shape.push(length);
+    strides.push(view.strides[dim1] + view.strides[dim2]);
+    return { shape, strides, storageOffset };
+}
+
 export function computeViewStrides(input: StridedShape, shape: Shape): Strides | null {
     if (shapeSize(input.shape) !== shapeSize(shape)) {
         return null;

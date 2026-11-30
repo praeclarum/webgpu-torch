@@ -87,6 +87,10 @@ export abstract class Kernel {
     private _config: KernelConfig;
     private _device: Device;
     private _configEnv: EvalEnv;
+    private _parameters: KernelParamSpec[];
+    /** For each binding, inputs then outputs, its offset parameter, and whether it can be bound at any offset. */
+    private _offsetParameters: string[];
+    private _supportsOffset: boolean[];
     get key(): KernelKey {
         return this._key;
     }
@@ -98,6 +102,10 @@ export abstract class Kernel {
     }
     get device(): Device {
         return this._device;
+    }
+    /** Every parameter the shader declares, including binding offsets; see `getKernelParameters`. */
+    get parameters(): KernelParamSpec[] {
+        return this._parameters;
     }
     protected constructor(
         spec: KernelSpec,
@@ -115,6 +123,37 @@ export abstract class Kernel {
             const configValue = this._config[i];
             this._configEnv[configSpec.name] = configValue;
         }
+        this._parameters = getKernelParameters(spec, false);
+        const bindings = [...spec.inputs, ...spec.outputs];
+        this._offsetParameters = bindings.map((binding) => bindingOffsetParameter(binding.name));
+        this._supportsOffset = bindings.map((binding) => supportsBindingOffset(spec.shader, binding.name));
+    }
+
+    /**
+     * `parameters` with the element offset of each binding added, given the
+     * offsets of the storages bound to the inputs and outputs, in order.
+     * A shader that indexes a binding without reading its offset only
+     * accepts offset 0 there, so a view is never read from the wrong place.
+     */
+    bindParameters(parameters: KernelParamsInput, inputOffsets: number[], outputOffsets: number[]): KernelParamsInput {
+        const { inputs, outputs, name } = this._spec;
+        if (inputOffsets.length !== inputs.length || outputOffsets.length !== outputs.length) {
+            throw new Error(
+                `Kernel "${name}" has ${inputs.length} inputs and ${outputs.length} outputs, but ${inputOffsets.length} and ${outputOffsets.length} offsets were provided`
+            );
+        }
+        const bound: KernelParamsInput = Object.assign({}, parameters);
+        for (let i = 0; i < this._offsetParameters.length; i++) {
+            const offset = i < inputs.length ? inputOffsets[i] : outputOffsets[i - inputs.length];
+            if (offset !== 0 && !this._supportsOffset[i]) {
+                const binding = i < inputs.length ? inputs[i] : outputs[i - inputs.length];
+                throw new Error(
+                    `Kernel "${name}" does not support storage offsets on "${binding.name}", so it cannot read a view at offset ${offset}`
+                );
+            }
+            bound[this._offsetParameters[i]] = offset;
+        }
+        return bound;
     }
 
     /** Kernels read and write storage as their bindings' types, so mismatched tensors would be reinterpreted. */
@@ -134,6 +173,10 @@ export abstract class Kernel {
         }
     }
 
+    /**
+     * Runs the kernel now. `parameters` must include the binding offsets;
+     * see `bindParameters`.
+     */
     abstract run(
         inputs: UntypedStorage[],
         parameters: KernelParamsInput,
@@ -143,8 +186,7 @@ export abstract class Kernel {
     public getRunEnv(parameters: KernelParamsInput): [EvalEnv, number[]] {
         const env: EvalEnv = Object.assign({}, this._configEnv);
         const paramValues: number[] = [];
-        for (let i = 0; i < this.spec.parameters.length; i++) {
-            const param = this.spec.parameters[i];
+        for (const param of this._parameters) {
             const paramValue = parameters[param.name];
             if (paramValue === undefined) {
                 throw new Error(
@@ -370,17 +412,39 @@ export function shaderTypeToCode(shaderType: ShaderType): string {
     }
 }
 
-/** The kernel's parameters, followed by `foldedParameters` when `folded`. */
+/**
+ * The parameter that holds the element offset of binding `binding` (an input
+ * or output name): `{binding}Offset`. Every binding gets one, appended to the
+ * kernel's parameters after its own, so a tensor view that does not start at
+ * element 0 of its storage can be bound without a copy. Shaders must index
+ * every binding from it, as in `input[parameters.inputOffset + i]`.
+ */
+export function bindingOffsetParameter(binding: string): string {
+    return binding + "Offset";
+}
+
+/**
+ * True if `shader` can be given binding `binding` at any storage offset:
+ * it reads the binding's offset parameter, or never indexes the binding.
+ */
+export function supportsBindingOffset(shader: string, binding: string): boolean {
+    return new RegExp(`\\bparameters\\.${bindingOffsetParameter(binding)}\\b`).test(shader) ||
+        !new RegExp(`\\b${binding}\\s*\\[`).test(shader);
+}
+
+/** The kernel's parameters, then a binding offset per input and output, then `foldedParameters` when `folded`. */
 export function getKernelParameters(spec: KernelSpec | KernelCompiledSpec, folded: boolean): KernelParamSpec[] {
-    if (!folded) {
-        return spec.parameters;
-    }
-    for (const p of foldedParameters) {
+    const offsets: KernelParamSpec[] = [...spec.inputs, ...spec.outputs].map((binding) => ({
+        name: bindingOffsetParameter(binding.name),
+        shaderType: "u32",
+    }));
+    const implicit = folded ? offsets.concat(foldedParameters) : offsets;
+    for (const p of implicit) {
         if (spec.parameters.some((q) => q.name === p.name)) {
-            throw new Error(`Kernel "${spec.name}" has a parameter named "${p.name}", which folding reserves`);
+            throw new Error(`Kernel "${spec.name}" has a parameter named "${p.name}", which is reserved`);
         }
     }
-    return spec.parameters.concat(foldedParameters);
+    return spec.parameters.concat(implicit);
 }
 
 /**

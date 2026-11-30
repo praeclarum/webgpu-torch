@@ -59,9 +59,15 @@ export function elementwise(op: string, input: Tensor, other?: Tensor | number, 
 
 /**
  * Computes the elementwise op named `op` into `input`, which may be a strided
- * view. A tensor `other` must broadcast to `input`'s shape.
+ * view, writing its storage. A tensor `other` must broadcast to `input`'s shape.
  */
 export function elementwiseInplace(op: string, input: Tensor, other?: Tensor | number, alpha?: number): Tensor {
+    // An in-place kernel cannot read the storage it writes, and an operand
+    // that overlaps `input` at other indices would read elements already
+    // written, so such an operand is read from a compact copy.
+    if (typeof other === "object" && input.sharesStorageWith(other)) {
+        other = elementwise("copy", other);
+    }
     return runForward(op, input, other, alpha, true);
 }
 
