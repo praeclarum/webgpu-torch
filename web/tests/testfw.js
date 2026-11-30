@@ -6,7 +6,7 @@ function test(description, callback) { testreg.push({ description, callback }); 
 class Expect {
     constructor(value, truth) { this.value = value; this.truth = truth; }
     get toBeText() { return this.truth(true) ? "to be" : "to not be"; }
-    toBe(expected) { if (this.truth(!Object.is(this.value, expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} «${expected}»`); } }
+    toBe(expected) { if (this.truth(!Object.is(this.value, expected))) { throw new Error(`Expected «${format(this.value)}» ${this.toBeText} «${format(expected)}»`); } }
     toBeCloseTo(expected, precision = 2) {
         if (typeof this.value !== "number" || typeof expected !== "number") {
             throw new Error("toBeCloseTo requires number values");
@@ -26,7 +26,7 @@ class Expect {
     toBeLessThanOrEqual(expected) { if (this.truth(!(this.value <= expected))) { throw new Error(`Expected «${this.value}» ${this.toBeText} less than or equal to «${expected}»`); } }
     toBeNaN() { if (this.truth(!Number.isNaN(this.value))) { throw new Error(`Expected «${this.value}» ${this.toBeText} NaN`); } }
     toBeNull() { if (this.truth(this.value !== null)) { throw new Error(`Expected «${this.value}» ${this.toBeText} null`); } }
-    toEqual(expected) { if (this.truth(!eq(this.value, expected))) { throw new Error(`Expected «${JSON.stringify(this.value)}» to equal «${JSON.stringify(expected)}»`); } }
+    toEqual(expected) { if (this.truth(!eq(this.value, expected))) { throw new Error(`Expected «${format(this.value)}» to equal «${format(expected)}»`); } }
     toHaveLength(expected) { if (this.truth(this.value.length !== expected)) { throw new Error(`Expected «${this.value}» to have length «${expected}»`); } }
     toThrow(expected) {
         if (typeof this.value !== "function") {
@@ -56,6 +56,18 @@ class Expect {
 }
 
 function expect(value) { return new Expect(value, t => t); }
+
+// Formats a value for a failure message. JSON.stringify is not used because
+// it writes NaN and the infinities as null and -0 as 0.
+function format(value, ancestors = []) {
+    if (typeof value === "number") return Object.is(value, -0) ? "-0" : String(value);
+    if (typeof value === "string") return JSON.stringify(value);
+    if (value === null || typeof value !== "object") return String(value);
+    if (ancestors.includes(value)) return "[Circular]";
+    const inner = [...ancestors, value];
+    if (Array.isArray(value)) return `[${Array.from(value, v => format(v, inner)).join(",")}]`;
+    return `{${Object.keys(value).map(k => `${JSON.stringify(k)}:${format(value[k], inner)}`).join(",")}}`;
+}
 
 function errorMessageAndCause(error) {
     if (error != null && error.cause instanceof Error) {

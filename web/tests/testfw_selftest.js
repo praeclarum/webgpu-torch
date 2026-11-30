@@ -64,3 +64,31 @@ test("browser matcher toThrow self-test", () => {
         checkAssertion(description, assertion, shouldPass);
     }
 });
+
+test("browser matcher failure message self-test", () => {
+    const circular = [1];
+    circular.push(circular);
+    const cases = [
+        ["infinity", () => expect(Infinity).toEqual(0), "Expected «Infinity» to equal «0»"],
+        ["negative infinity", () => expect(-Infinity).toEqual(0), "Expected «-Infinity» to equal «0»"],
+        ["NaN", () => expect(NaN).toEqual(0), "Expected «NaN» to equal «0»"],
+        ["nested array", () => expect([[NaN, -Infinity], [1.5, -0]]).toEqual([]), "Expected «[[NaN,-Infinity],[1.5,-0]]» to equal «[]»"],
+        ["object", () => expect({ a: Infinity, b: "x", c: null, d: undefined }).toEqual(1), "Expected «{\"a\":Infinity,\"b\":\"x\",\"c\":null,\"d\":undefined}» to equal «1»"],
+        ["typed array", () => expect(new Float32Array([NaN, 2])).toEqual(1), "Expected «{\"0\":NaN,\"1\":2}» to equal «1»"],
+        ["circular", () => expect(circular).toEqual(1), "Expected «[1,[Circular]]» to equal «1»"],
+        ["negative zero", () => expect(0).toBe(-0), "Expected «0» to be «-0»"],
+        ["string", () => expect("1").toBe(1), "Expected «\"1\"» to be «1»"],
+        ["negated", () => expect(Infinity).not.toBe(Infinity), "Expected «Infinity» to not be «Infinity»"],
+    ];
+    for (const [description, assertion, message] of cases) {
+        let actual;
+        try {
+            assertion();
+        } catch (error) {
+            actual = error.message;
+        }
+        if (actual !== message) {
+            throw new Error(`${description} should fail with ${message}; received ${actual}`);
+        }
+    }
+});
