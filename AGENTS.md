@@ -80,7 +80,7 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 | unary and binary `x` | `x[_scalar][_strided{R}][_grad][_]` for R in 1..8 (`_scalar` binary only; `_grad` never with `_`) |
 | reduction `x` | `x`, `x_dim`, `x_grad` |
 
-- Names come only from `elementwiseKernelName` (`opgen.ts`), which dispatch also uses.
+- Unary and binary names come only from `elementwiseKernelName` (`opgen.ts`), which dispatch also uses. Reduction names are still the fixed forms above.
 - Trailing `_` means in-place, as in PyTorch. In-place and out-of-place variants of the same rank take identical parameters.
 - `_scalar` takes `other` as an `f32` parameter instead of a buffer.
 - `_strided{R}` takes the rank-R merged shape (`shape1..shape{R-1}`; dimension 0 is implied by `size`) and a stride per dimension for each operand (`inputStride{d}`, `otherStride{d}`, `outputGradStride{d}`). Broadcast dimensions have stride `0`. The output is always contiguous, except in-place, which writes through the input's strides.
