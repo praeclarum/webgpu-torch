@@ -1,31 +1,29 @@
 import { empty } from "./factories";
-import { tensor } from "./ops_artisanal";
 
 async function testUniformAsync(min: number, max: number) {
-    const x = empty([11, 130]);
+    const x = empty([128, 130]);
     x.uniform_(min, max);
     const a = (await x.toArrayAsync()) as number[][];
     let sum = 0.0;
+    let squaredDeviationSum = 0.0;
     let count = 0;
-    for (let i = 0; i < 11; i++) {
-        for (let j = 0; j < 130; j++) {
-            expect(a[i][j]).toBeGreaterThanOrEqual(min);
-            expect(a[i][j]).toBeLessThanOrEqual(max);
-            sum += a[i][j];
+    for (const row of a) {
+        for (const value of row) {
+            expect(value).toBeGreaterThanOrEqual(min);
+            expect(value).toBeLessThanOrEqual(max);
+            const normalized = (value - min) / (max - min);
+            sum += normalized;
+            squaredDeviationSum += (normalized - 0.5) ** 2;
             count++;
         }
     }
-    const mean = sum / count;
-    const variance =
-        a.reduce(
-            (acc, row) =>
-                acc +
-                row.reduce((acc2, v) => acc2 + (v - mean) * (v - mean), 0),
-            0
-        ) / count;
-    const std = Math.sqrt(variance);
-    expect(mean).toBeCloseTo((min + max) / 2, 1);
-    expect(std).toBeCloseTo((max - min) / Math.sqrt(12), 1);
+    // Hoeffding bounds: at most 1e-12 false failures per moment for independent
+    // uniform samples. Normalization gives every interval the same sensitivity.
+    const tolerance = Math.sqrt(Math.log(2 / 1e-12) / (2 * count));
+    expect(Math.abs(sum / count - 0.5)).toBeLessThanOrEqual(tolerance);
+    expect(Math.abs(squaredDeviationSum / count - 1 / 12)).toBeLessThanOrEqual(
+        tolerance / 4
+    );
 }
 
 test("uniform_ -1 to 1", async () => {
