@@ -383,3 +383,8 @@ test("repeat, tile and repeatInterleave copy an expanded view once", () => {
         expect(new Tensor(copy.inputs[0]).sharesStorageWith(x)).toBe(true);
     }
 });
+
+test("scatterAdd sorts many entries into few destinations rather than loop over them", () => {
+    const histogram = ones([4]).scatterAdd(0, zeros([2000], "int32"), ones([2000]));
+    expect(kernelName(histogram)).toBe("scatter_add_sorted_r1");
+});
