@@ -2481,15 +2481,10 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = output && input
+    * output = output * f32(input != 0.0)
     * ```
     *
-    * with an initial value of `output = 1`.
-    *
-    * Gradient:
-    * ```js
-    * inputGrad = output ? outputGrad : 0.0
-    * ```
+    * with an initial value of `output = 1.0`.
     *
     * @returns the output tensor
     */
@@ -2499,15 +2494,10 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = output || input
+    * output = output + f32(input != 0.0)
     * ```
     *
-    * with an initial value of `output = 0`.
-    *
-    * Gradient:
-    * ```js
-    * inputGrad = output ? outputGrad : 0.0
-    * ```
+    * with an initial value of `output = 0.0`.
     *
     * @returns the output tensor
     */
@@ -2589,7 +2579,7 @@ export class Tensor extends TensorBase {
     /**
     * Calculates:
     * ```js
-    * output = output + (input != 0)
+    * output = output + f32(input != 0.0)
     * ```
     *
     * with an initial value of `output = 0.0`.

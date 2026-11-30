@@ -11,6 +11,7 @@ const shapeKeys = paramKeys("shape");
 const strideKeys: { [operand: string]: string[] } = {
     input: paramKeys("inputStride"),
     other: paramKeys("otherStride"),
+    output: paramKeys("outputStride"),
     outputGrad: paramKeys("outputGradStride"),
 };
 const unaryOperands = ["input"];
@@ -23,10 +24,12 @@ function paramKeys(prefix: string): string[] {
 }
 
 /**
- * Adds the shape and stride parameters of a strided kernel to `params`.
+ * Adds the `shape{dim}` and `{operand}Stride{dim}` parameters of a strided
+ * elementwise kernel to `params`. `operands` names the operands of `layout`
+ * in order.
  * @returns the kernel rank: 0 for contiguous kernels, which take no layout parameters
  */
-function setLayoutParams(params: KernelParamsInput, layout: ElementwiseLayout, operands: string[]): number {
+export function setLayoutParams(params: KernelParamsInput, layout: ElementwiseLayout, operands: string[]): number {
     if (layout.contiguous) {
         return 0;
     }

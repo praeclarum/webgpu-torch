@@ -1177,15 +1177,10 @@ export function xlogy(input: Tensor, other: number | Tensor): Tensor {
 /**
 * Calculates:
 * ```js
-* output = output && input
+* output = output * f32(input != 0.0)
 * ```
 *
-* with an initial value of `output = 1`.
-*
-* Gradient:
-* ```js
-* inputGrad = output ? outputGrad : 0.0
-* ```
+* with an initial value of `output = 1.0`.
 *
 * @param input the input tensor of any shape
 * @returns the output tensor
@@ -1196,15 +1191,10 @@ export function all(input: Tensor, dim?: number | number[], keepdim?: boolean): 
 /**
 * Calculates:
 * ```js
-* output = output || input
+* output = output + f32(input != 0.0)
 * ```
 *
-* with an initial value of `output = 0`.
-*
-* Gradient:
-* ```js
-* inputGrad = output ? outputGrad : 0.0
-* ```
+* with an initial value of `output = 0.0`.
 *
 * @param input the input tensor of any shape
 * @returns the output tensor
@@ -1291,7 +1281,7 @@ export function sum(input: Tensor, dim?: number | number[], keepdim?: boolean): 
 /**
 * Calculates:
 * ```js
-* output = output + (input != 0)
+* output = output + f32(input != 0.0)
 * ```
 *
 * with an initial value of `output = 0.0`.

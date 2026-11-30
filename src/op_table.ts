@@ -379,18 +379,17 @@ export const registry: AnOpSpec[] = [
     {
         name: "all",
         type: "reduction",
-        combineOp: "&&",
-        init: "output = 1",
-        forward: "output = output && input",
-        backward: "inputGrad = output ? outputGrad : 0.0",
+        combineOp: "*",
+        init: "output = 1.0",
+        forward: "output = output * f32(input != 0.0)",
     },
     {
         name: "any",
         type: "reduction",
-        combineOp: "||",
-        init: "output = 0",
-        forward: "output = output || input",
-        backward: "inputGrad = output ? outputGrad : 0.0",
+        combineOp: "+",
+        init: "output = 0.0",
+        forward: "output = output + f32(input != 0.0)",
+        reduce: "output = f32(output != 0.0)",
     },
     // dist: idk
     // logsumexp: init is -inf
@@ -422,6 +421,7 @@ export const registry: AnOpSpec[] = [
     {
         name: "prod",
         type: "reduction",
+        precision: 4,
         combineOp: "*",
         init: "output = 1.0",
         forward: "output = output * input",
@@ -444,9 +444,10 @@ export const registry: AnOpSpec[] = [
     // var_mean: two step
     {
         name: "countNonzero",
+        torchName: "count_nonzero",
         type: "reduction",
         combineOp: "+",
         init: "output = 0.0",
-        forward: "output = output + (input != 0)",
+        forward: "output = output + f32(input != 0.0)",
     }
 ];

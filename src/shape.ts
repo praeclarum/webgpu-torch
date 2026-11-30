@@ -211,6 +211,78 @@ export function elementwiseLayout(shape: Shape, operands: StridedShape[]): Eleme
     return { shape: mergedShape, strides: mergedStrides, size, contiguous };
 }
 
+/**
+ * How a reduction kernel walks its input.
+ *
+ * Outputs are numbered in the row-major order of the kept dimensions, so the
+ * output is contiguous whether or not reduced dimensions are kept. Size-1
+ * dimensions are dropped and neighbouring dimensions that the input steps
+ * over seamlessly are merged. Reduced dimensions are visited in order of
+ * decreasing stride, which only affects the order of float accumulation.
+ */
+export interface ReductionLayout {
+    /** Merged kept dimensions, outermost first. Empty when one value is produced. */
+    keptShape: Shape;
+    keptStrides: Strides;
+    /** Merged reduced dimensions, outermost first. Never empty. */
+    reduceShape: Shape;
+    reduceStrides: Strides;
+    outputSize: number;
+    /** The number of input elements combined into each output. */
+    reduceSize: number;
+}
+
+/**
+ * Analyzes how `input` is read when reducing it over `dims`, which must be
+ * distinct and in range.
+ */
+export function reductionLayout(input: StridedShape, dims: number[]): ReductionLayout {
+    const reduced = input.shape.map(() => false);
+    for (const dim of dims) {
+        reduced[dim] = true;
+    }
+    const kept: [number, number][] = [];
+    const reduce: [number, number][] = [];
+    let outputSize = 1;
+    let reduceSize = 1;
+    for (let dim = 0; dim < input.shape.length; dim++) {
+        const extent = input.shape[dim];
+        if (reduced[dim]) {
+            reduceSize *= extent;
+        } else {
+            outputSize *= extent;
+        }
+        if (extent !== 1) {
+            (reduced[dim] ? reduce : kept).push([extent, input.strides[dim]]);
+        }
+    }
+    reduce.sort((a, b) => b[1] - a[1]);
+    const [keptShape, keptStrides] = mergeDims(kept);
+    const [reduceShape, reduceStrides] = mergeDims(reduce);
+    if (reduceShape.length === 0) {
+        reduceShape.push(1);
+        reduceStrides.push(0);
+    }
+    return { keptShape, keptStrides, reduceShape, reduceStrides, outputSize, reduceSize };
+}
+
+/** Merges each `[extent, stride]` dimension, outermost first, into the one inside it when it is seamless. */
+function mergeDims(dims: [number, number][]): [Shape, Strides] {
+    const shape: number[] = [];
+    const strides: number[] = [];
+    for (let i = dims.length - 1; i >= 0; i--) {
+        const [extent, stride] = dims[i];
+        const inner = shape.length - 1;
+        if (inner >= 0 && stride === shape[inner] * strides[inner]) {
+            shape[inner] *= extent;
+        } else {
+            shape.push(extent);
+            strides.push(stride);
+        }
+    }
+    return [shape.reverse(), strides.reverse()];
+}
+
 function operandStride(operand: StridedShape, rank: number, dim: number): number {
     const operandDim = dim - rank + operand.shape.length;
     return operandDim < 0 || operand.shape[operandDim] === 1 ? 0 : operand.strides[operandDim];

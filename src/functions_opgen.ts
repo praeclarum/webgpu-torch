@@ -6,7 +6,7 @@ import {
 } from "./autograd";
 import type { Tensor } from "./tensor";
 import { elementwise, elementwiseGrad } from "./dispatch_elementwise";
-import { shapeSize, defaultStrides } from "./shape";
+import { reduce, reduceGrad } from "./dispatch_reduce";
 export class AbsFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         const [input] = inputs as [Tensor];
@@ -894,39 +894,7 @@ export class XlogyFunction extends AutoFunction {
 export class AllFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("all_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("all", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("all", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -942,59 +910,13 @@ export class AllFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("all_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("all_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("all", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class AnyFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("any_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("any", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("any", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1010,59 +932,13 @@ export class AnyFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("any_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("any_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("any", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class MeanFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("mean_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("mean", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("mean", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1078,59 +954,13 @@ export class MeanFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("mean_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("mean_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("mean", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class NormFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("norm_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("norm", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("norm", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1146,59 +976,13 @@ export class NormFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("norm_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("norm_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("norm", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class ProdFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("prod_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("prod", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("prod", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1214,59 +998,13 @@ export class ProdFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("prod_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("prod_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("prod", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class SumFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("sum_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("sum", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("sum", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1282,59 +1020,13 @@ export class SumFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("sum_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("sum_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("sum", outputGrad, input, output, dim, keepdim)];
     }
 }
 export class CountNonzeroFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
         let [input, dim, keepdim] = inputs as [Tensor, number | number[] | undefined, boolean | undefined];
-        if (dim !== undefined) {
-            dim = Array.isArray(dim) && dim.length === 1 ? dim[0] : dim;
-            if (typeof dim === "number") {
-                const inputShape = input.shape;
-                let outputShape = input.shape.slice();
-                outputShape[dim] = 1;
-                let outputStrides = defaultStrides(outputShape);
-                const params = {
-                    size: shapeSize(outputShape),
-                    inputShape0: input.shape.length > 0 ? input.shape[0] : 1,
-                    inputStride0: input.shape.length > 0 ? input.strides[0] : 1,
-                    outputStride0: outputShape.length > 0 ? outputStrides[0] : 1,
-                    inputShape1: input.shape.length > 1 ? input.shape[1] : 1,
-                    inputStride1: input.shape.length > 1 ? input.strides[1] : 1,
-                    outputStride1: outputShape.length > 1 ? outputStrides[1] : 1,
-                    inputShape2: input.shape.length > 2 ? input.shape[2] : 1,
-                    inputStride2: input.shape.length > 2 ? input.strides[2] : 1,
-                    outputStride2: outputShape.length > 2 ? outputStrides[2] : 1,
-                    inputShape3: input.shape.length > 3 ? input.shape[3] : 1,
-                    inputStride3: input.shape.length > 3 ? input.strides[3] : 1,
-                    outputStride3: outputShape.length > 3 ? outputStrides[3] : 1,
-                };
-                if (!keepdim) outputShape.splice(dim, 1);
-                return input.runKernel("countNonzero_dim", {dim,maxdim:inputShape.length,dtype:"float32"}, params, [outputShape])[0];
-            } else {
-                throw new Error("Multi-dimension reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("countNonzero", {"dtype":"float32","workgroupSize":256}, params, [[]])[0];
-        }
+        return reduce("countNonzero", input, dim, keepdim);
     }
     static setupContext(
         ctx: GradientContext,
@@ -1350,20 +1042,6 @@ export class CountNonzeroFunction extends AutoFunction {
         const [input, output] = ctx.savedTensors as [Tensor, Tensor];
         const dim: number | number[] | undefined = ctx.dim;
         const keepdim: boolean | undefined = ctx.keepdim;
-        if (dim !== undefined) {
-            if (typeof dim === "number") {
-                const params = {
-                    size: shapeSize(input.shape),
-                };
-                return input.runKernel("countNonzero_dim_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-            } else {
-                throw new Error("Multi-dimension backward reduction not supported");
-            }
-        } else {
-            const params = {
-                size: shapeSize(input.shape),
-            };
-            return input.runKernel("countNonzero_grad", {"dtype":"float32","workgroupSize":256}, params, [input.shape], output, outputGrad);
-        }
+        return [reduceGrad("countNonzero", outputGrad, input, output, dim, keepdim)];
     }
 }

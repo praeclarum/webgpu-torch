@@ -1,4 +1,4 @@
-import { Shape, Shapeish, broadcastShape, elementwiseLayout, getShape, shapeSize } from "./shape";
+import { Shape, Shapeish, broadcastShape, elementwiseLayout, getShape, reductionLayout, shapeSize } from "./shape";
 
 test("number to shape", () => {
     expect(getShape(1)).toEqual([1]);
@@ -67,4 +67,34 @@ test("elementwiseLayout rejects more than 8 unmergeable dimensions", () => {
     const shape = [2, 2, 2, 2, 2, 2, 2, 2, 2];
     const strides = [1, 2, 4, 8, 16, 32, 64, 128, 256];
     expect(() => elementwiseLayout(shape, [{ shape, strides }])).toThrow();
+});
+
+test("reductionLayout merges contiguous dims", () => {
+    expect(reductionLayout({ shape: [2, 3, 4], strides: [12, 4, 1] }, [1, 2])).toEqual({
+        keptShape: [2], keptStrides: [12], reduceShape: [12], reduceStrides: [1], outputSize: 2, reduceSize: 12,
+    });
+    expect(reductionLayout({ shape: [2, 3, 4], strides: [12, 4, 1] }, [0, 2])).toEqual({
+        keptShape: [3], keptStrides: [4], reduceShape: [2, 4], reduceStrides: [12, 1], outputSize: 3, reduceSize: 8,
+    });
+});
+
+test("reductionLayout of a transposed input orders reduced dims by stride", () => {
+    expect(reductionLayout({ shape: [4, 3], strides: [1, 4] }, [0, 1])).toEqual({
+        keptShape: [], keptStrides: [], reduceShape: [12], reduceStrides: [1], outputSize: 1, reduceSize: 12,
+    });
+    expect(reductionLayout({ shape: [4, 3], strides: [1, 4] }, [0])).toEqual({
+        keptShape: [3], keptStrides: [4], reduceShape: [4], reduceStrides: [1], outputSize: 3, reduceSize: 4,
+    });
+});
+
+test("reductionLayout drops size-1 dims and keeps expanded strides", () => {
+    expect(reductionLayout({ shape: [3, 1, 4], strides: [1, 1, 0] }, [2])).toEqual({
+        keptShape: [3], keptStrides: [1], reduceShape: [4], reduceStrides: [0], outputSize: 3, reduceSize: 4,
+    });
+});
+
+test("reductionLayout pads an empty reduction", () => {
+    expect(reductionLayout({ shape: [2, 1], strides: [1, 1] }, [1])).toEqual({
+        keptShape: [2], keptStrides: [1], reduceShape: [1], reduceStrides: [0], outputSize: 2, reduceSize: 1,
+    });
 });

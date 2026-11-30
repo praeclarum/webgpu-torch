@@ -26,7 +26,8 @@ export type BinaryOpSpec = OpSpec & {
 export type ReductionOpSpec = OpSpec & {
     type: "reduction";
     init: ExprCode;
-    combineOp: "+" | "*" | "&&" | "||";
+    /** Merges two partial results; must be associative with `init` as its identity. */
+    combineOp: "+" | "*";
     reduce?: ExprCode;
 }
 
