@@ -1,6 +1,8 @@
 import { dtypeByteSize } from './dtype';
 import { zeros } from './factories';
 import * as nn from './nn';
+import * as ops from './ops_opgen';
+import { tensor } from './ops_artisanal';
 import { saveSafetensorsAsync } from './serialization';
 import { Tensor } from './tensor';
 
@@ -266,4 +268,80 @@ test("Conv2d can set inChannels and outChannels", () => {
     const conv2d = new nn.Conv2d(3, 256, 3, 1, 0, "float32");
     expect(conv2d.inChannels).toBe(3);
     expect(conv2d.outChannels).toBe(256);
+});
+
+const activationInput = [[-4.0, -3.0, -1.5, -0.5], [0.0, 0.5, 2.0, 7.0]];
+
+test("generated activation modules match their functional ops", async () => {
+    const cases: [{ forward(input: Tensor): Tensor }, (input: Tensor) => Tensor][] = [
+        [new nn.QuickGELU(), ops.quickGelu],
+        [new nn.Mish(), ops.mish],
+        [new nn.ReLU6(), ops.relu6],
+        [new nn.Hardsigmoid(), ops.hardsigmoid],
+        [new nn.Hardswish(), ops.hardswish],
+        [new nn.SELU(), ops.selu],
+        [new nn.LogSigmoid(), ops.logsigmoid],
+    ];
+    for (const [module, op] of cases) {
+        const input = tensor(activationInput);
+        expect(await module.forward(input).toArrayAsync()).toEqual(await op(input).toArrayAsync());
+    }
+});
+
+test("GELU approximate none and tanh", async () => {
+    const input = tensor(activationInput);
+    const exact = await ops.gelu(input).toArrayAsync();
+    const approx = await ops.geluTanh(input).toArrayAsync();
+    expect(exact).not.toEqual(approx);
+    expect(new nn.GELU().approximate).toBe("none");
+    expect(await new nn.GELU().forward(input).toArrayAsync()).toEqual(exact);
+    expect(await new nn.GELU("none").forward(input).toArrayAsync()).toEqual(exact);
+    expect(await new nn.GELU({}).forward(input).toArrayAsync()).toEqual(exact);
+    expect(await new nn.GELU("tanh").forward(input).toArrayAsync()).toEqual(approx);
+    expect(await new nn.GELU({ approximate: "tanh" }).forward(input).toArrayAsync()).toEqual(approx);
+    expect(await ops.gelu(input, "none").toArrayAsync()).toEqual(exact);
+    expect(await ops.gelu(input, "tanh").toArrayAsync()).toEqual(approx);
+    expect(await input.gelu("tanh").toArrayAsync()).toEqual(approx);
+    expect(await tensor(activationInput).gelu_("tanh").toArrayAsync()).toEqual(approx);
+    expect(await tensor(activationInput).gelu_().toArrayAsync()).toEqual(exact);
+    expect(() => new nn.GELU("erf" as any)).toThrow("approximate");
+    expect(() => ops.gelu(input, "erf" as any)).toThrow("approximate");
+    expect(() => input.gelu_("erf" as any)).toThrow("approximate");
+});
+
+test("getActivation maps Hugging Face activation names", () => {
+    const expected: [string, Function, string?][] = [
+        ["gelu", nn.GELU, "none"],
+        ["gelu_python", nn.GELU, "none"],
+        ["gelu_new", nn.GELU, "tanh"],
+        ["gelu_pytorch_tanh", nn.GELU, "tanh"],
+        ["quick_gelu", nn.QuickGELU],
+        ["relu", nn.ReLU],
+        ["relu6", nn.ReLU6],
+        ["sigmoid", nn.Sigmoid],
+        ["tanh", nn.Tanh],
+        ["mish", nn.Mish],
+        ["silu", nn.SiLU],
+        ["swish", nn.SiLU],
+        ["linear", nn.Identity],
+    ];
+    for (const [name, cls, approximate] of expected) {
+        const module = nn.getActivation(name);
+        expect(module).toBeInstanceOf(cls);
+        if (approximate !== undefined) {
+            expect((module as nn.GELU).approximate).toBe(approximate);
+        }
+    }
+});
+
+test("getActivation throws on unknown names", () => {
+    expect(() => nn.getActivation("gelu_fast")).toThrow("'gelu_fast'");
+    expect(() => nn.getActivation("gelu_fast")).toThrow("gelu, gelu_python, gelu_new, gelu_pytorch_tanh, quick_gelu, relu, relu6, sigmoid, tanh, mish, silu, swish, linear");
+    expect(() => nn.getActivation("toString")).toThrow("'toString'");
+});
+
+test("Identity returns its input", () => {
+    const input = tensor(activationInput);
+    expect(new nn.Identity().forward(input)).toBe(input);
+    expect(new nn.Identity(54, { unused: true }).forward(input)).toBe(input);
 });

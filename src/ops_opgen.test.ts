@@ -5174,3 +5174,750 @@ test("countNonzero([[0,1.5,0],[-2,0,0.5]], null, false)", async () => {
 test("countNonzero([[0,1.5,0],[-2,0,0.5]], 1, false)", async () => {
     await r("countNonzero", [[0,1.5,0],[-2,0,0.5]], 1, false, [1,2]);
 });
+test("erf([-2])", async () => {
+    await f("erf", [[-2]], [[-0.9953222870826721]]);
+});
+test("erf([-2]) gradient", async () => {
+    await b("erf", [[-2]], [[0.02066698670387268]], false);
+});
+test("erf([-1])", async () => {
+    await f("erf", [[-1]], [[-0.8427007794380188]]);
+});
+test("erf([-1]) gradient", async () => {
+    await b("erf", [[-1]], [[0.41510751843452454]], false);
+});
+test("erf([-0.5])", async () => {
+    await f("erf", [[-0.5]], [[-0.5204998850822449]]);
+});
+test("erf([-0.5]) gradient", async () => {
+    await b("erf", [[-0.5]], [[0.8787826299667358]], false);
+});
+test("erf([0])", async () => {
+    await f("erf", [[0]], [[0]]);
+});
+test("erf([0]) gradient", async () => {
+    await b("erf", [[0]], [[1.128379225730896]], false);
+});
+test("erf([0.5])", async () => {
+    await f("erf", [[0.5]], [[0.5204998850822449]]);
+});
+test("erf([0.5]) gradient", async () => {
+    await b("erf", [[0.5]], [[0.8787826299667358]], false);
+});
+test("erf([1])", async () => {
+    await f("erf", [[1]], [[0.8427007794380188]]);
+});
+test("erf([1]) gradient", async () => {
+    await b("erf", [[1]], [[0.41510751843452454]], false);
+});
+test("erf([2])", async () => {
+    await f("erf", [[2]], [[0.9953222870826721]]);
+});
+test("erf([2]) gradient", async () => {
+    await b("erf", [[2]], [[0.02066698670387268]], false);
+});
+test("erf_([-2])", async () => {
+    await f("erf_", [[-2]], [[-0.9953222870826721]]);
+});
+test("erf_([-1])", async () => {
+    await f("erf_", [[-1]], [[-0.8427007794380188]]);
+});
+test("erf_([-0.5])", async () => {
+    await f("erf_", [[-0.5]], [[-0.5204998850822449]]);
+});
+test("erf_([0])", async () => {
+    await f("erf_", [[0]], [[0]]);
+});
+test("erf_([0.5])", async () => {
+    await f("erf_", [[0.5]], [[0.5204998850822449]]);
+});
+test("erf_([1])", async () => {
+    await f("erf_", [[1]], [[0.8427007794380188]]);
+});
+test("erf_([2])", async () => {
+    await f("erf_", [[2]], [[0.9953222870826721]]);
+});
+test("gelu([-2])", async () => {
+    await f("gelu", [[-2]], [[-0.04550027847290039]]);
+});
+test("gelu([-2]) gradient", async () => {
+    await b("gelu", [[-2]], [[-0.08523179590702057]], false);
+});
+test("gelu([-1])", async () => {
+    await f("gelu", [[-1]], [[-0.15865525603294373]]);
+});
+test("gelu([-1]) gradient", async () => {
+    await b("gelu", [[-1]], [[-0.08331547677516937]], false);
+});
+test("gelu([-0.5])", async () => {
+    await f("gelu", [[-0.5]], [[-0.1542687714099884]]);
+});
+test("gelu([-0.5]) gradient", async () => {
+    await b("gelu", [[-0.5]], [[0.1325048804283142]], false);
+});
+test("gelu([0])", async () => {
+    await f("gelu", [[0]], [[0]]);
+});
+test("gelu([0]) gradient", async () => {
+    await b("gelu", [[0]], [[0.5]], false);
+});
+test("gelu([0.5])", async () => {
+    await f("gelu", [[0.5]], [[0.3457312285900116]]);
+});
+test("gelu([0.5]) gradient", async () => {
+    await b("gelu", [[0.5]], [[0.8674951195716858]], false);
+});
+test("gelu([1])", async () => {
+    await f("gelu", [[1]], [[0.8413447141647339]]);
+});
+test("gelu([1]) gradient", async () => {
+    await b("gelu", [[1]], [[1.0833154916763306]], false);
+});
+test("gelu([2])", async () => {
+    await f("gelu", [[2]], [[1.9544997215270996]]);
+});
+test("gelu([2]) gradient", async () => {
+    await b("gelu", [[2]], [[1.0852317810058594]], false);
+});
+test("gelu([-4])", async () => {
+    await f("gelu", [[-4]], [[-0.00012671947479248047]]);
+});
+test("gelu([-4]) gradient", async () => {
+    await b("gelu", [[-4]], [[-0.0005036410293541849]], false);
+});
+test("gelu([4])", async () => {
+    await f("gelu", [[4]], [[3.999873161315918]]);
+});
+test("gelu([4]) gradient", async () => {
+    await b("gelu", [[4]], [[1.000503659248352]], false);
+});
+test("gelu_([-2])", async () => {
+    await f("gelu_", [[-2]], [[-0.04550027847290039]]);
+});
+test("gelu_([-1])", async () => {
+    await f("gelu_", [[-1]], [[-0.15865525603294373]]);
+});
+test("gelu_([-0.5])", async () => {
+    await f("gelu_", [[-0.5]], [[-0.1542687714099884]]);
+});
+test("gelu_([0])", async () => {
+    await f("gelu_", [[0]], [[0]]);
+});
+test("gelu_([0.5])", async () => {
+    await f("gelu_", [[0.5]], [[0.3457312285900116]]);
+});
+test("gelu_([1])", async () => {
+    await f("gelu_", [[1]], [[0.8413447141647339]]);
+});
+test("gelu_([2])", async () => {
+    await f("gelu_", [[2]], [[1.9544997215270996]]);
+});
+test("gelu_([-4])", async () => {
+    await f("gelu_", [[-4]], [[-0.00012671947479248047]]);
+});
+test("gelu_([4])", async () => {
+    await f("gelu_", [[4]], [[3.999873161315918]]);
+});
+test("geluTanh([-2])", async () => {
+    await f("geluTanh", [[-2]], [[-0.04540228843688965]]);
+});
+test("geluTanh([-2]) gradient", async () => {
+    await b("geluTanh", [[-2]], [[-0.08609922230243683]], false);
+});
+test("geluTanh([-1])", async () => {
+    await f("geluTanh", [[-1]], [[-0.15880799293518066]]);
+});
+test("geluTanh([-1]) gradient", async () => {
+    await b("geluTanh", [[-1]], [[-0.08296409249305725]], false);
+});
+test("geluTanh([-0.5])", async () => {
+    await f("geluTanh", [[-0.5]], [[-0.1542859971523285]]);
+});
+test("geluTanh([-0.5]) gradient", async () => {
+    await b("geluTanh", [[-0.5]], [[0.1326301097869873]], false);
+});
+test("geluTanh([0])", async () => {
+    await f("geluTanh", [[0]], [[0]]);
+});
+test("geluTanh([0]) gradient", async () => {
+    await b("geluTanh", [[0]], [[0.5]], false);
+});
+test("geluTanh([0.5])", async () => {
+    await f("geluTanh", [[0.5]], [[0.3457140028476715]]);
+});
+test("geluTanh([0.5]) gradient", async () => {
+    await b("geluTanh", [[0.5]], [[0.8673698902130127]], false);
+});
+test("geluTanh([1])", async () => {
+    await f("geluTanh", [[1]], [[0.8411920070648193]]);
+});
+test("geluTanh([1]) gradient", async () => {
+    await b("geluTanh", [[1]], [[1.0829640626907349]], false);
+});
+test("geluTanh([2])", async () => {
+    await f("geluTanh", [[2]], [[1.9545977115631104]]);
+});
+test("geluTanh([2]) gradient", async () => {
+    await b("geluTanh", [[2]], [[1.0860992670059204]], false);
+});
+test("geluTanh_([-2])", async () => {
+    await f("geluTanh_", [[-2]], [[-0.04540228843688965]]);
+});
+test("geluTanh_([-1])", async () => {
+    await f("geluTanh_", [[-1]], [[-0.15880799293518066]]);
+});
+test("geluTanh_([-0.5])", async () => {
+    await f("geluTanh_", [[-0.5]], [[-0.1542859971523285]]);
+});
+test("geluTanh_([0])", async () => {
+    await f("geluTanh_", [[0]], [[0]]);
+});
+test("geluTanh_([0.5])", async () => {
+    await f("geluTanh_", [[0.5]], [[0.3457140028476715]]);
+});
+test("geluTanh_([1])", async () => {
+    await f("geluTanh_", [[1]], [[0.8411920070648193]]);
+});
+test("geluTanh_([2])", async () => {
+    await f("geluTanh_", [[2]], [[1.9545977115631104]]);
+});
+test("hardsigmoid([-2])", async () => {
+    await f("hardsigmoid", [[-2]], [[0.1666666716337204]]);
+});
+test("hardsigmoid([-2]) gradient", async () => {
+    await b("hardsigmoid", [[-2]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([-1])", async () => {
+    await f("hardsigmoid", [[-1]], [[0.3333333432674408]]);
+});
+test("hardsigmoid([-1]) gradient", async () => {
+    await b("hardsigmoid", [[-1]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([-0.5])", async () => {
+    await f("hardsigmoid", [[-0.5]], [[0.4166666567325592]]);
+});
+test("hardsigmoid([-0.5]) gradient", async () => {
+    await b("hardsigmoid", [[-0.5]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([0])", async () => {
+    await f("hardsigmoid", [[0]], [[0.5]]);
+});
+test("hardsigmoid([0]) gradient", async () => {
+    await b("hardsigmoid", [[0]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([0.5])", async () => {
+    await f("hardsigmoid", [[0.5]], [[0.5833333134651184]]);
+});
+test("hardsigmoid([0.5]) gradient", async () => {
+    await b("hardsigmoid", [[0.5]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([1])", async () => {
+    await f("hardsigmoid", [[1]], [[0.6666666865348816]]);
+});
+test("hardsigmoid([1]) gradient", async () => {
+    await b("hardsigmoid", [[1]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([2])", async () => {
+    await f("hardsigmoid", [[2]], [[0.8333333134651184]]);
+});
+test("hardsigmoid([2]) gradient", async () => {
+    await b("hardsigmoid", [[2]], [[0.1666666716337204]], false);
+});
+test("hardsigmoid([-4])", async () => {
+    await f("hardsigmoid", [[-4]], [[0]]);
+});
+test("hardsigmoid([-4]) gradient", async () => {
+    await b("hardsigmoid", [[-4]], [[0]], false);
+});
+test("hardsigmoid([-3])", async () => {
+    await f("hardsigmoid", [[-3]], [[0]]);
+});
+test("hardsigmoid([-3]) gradient", async () => {
+    await b("hardsigmoid", [[-3]], [[0]], false);
+});
+test("hardsigmoid([3])", async () => {
+    await f("hardsigmoid", [[3]], [[1]]);
+});
+test("hardsigmoid([3]) gradient", async () => {
+    await b("hardsigmoid", [[3]], [[0]], false);
+});
+test("hardsigmoid([4])", async () => {
+    await f("hardsigmoid", [[4]], [[1]]);
+});
+test("hardsigmoid([4]) gradient", async () => {
+    await b("hardsigmoid", [[4]], [[0]], false);
+});
+test("hardsigmoid_([-2])", async () => {
+    await f("hardsigmoid_", [[-2]], [[0.1666666716337204]]);
+});
+test("hardsigmoid_([-1])", async () => {
+    await f("hardsigmoid_", [[-1]], [[0.3333333432674408]]);
+});
+test("hardsigmoid_([-0.5])", async () => {
+    await f("hardsigmoid_", [[-0.5]], [[0.4166666567325592]]);
+});
+test("hardsigmoid_([0])", async () => {
+    await f("hardsigmoid_", [[0]], [[0.5]]);
+});
+test("hardsigmoid_([0.5])", async () => {
+    await f("hardsigmoid_", [[0.5]], [[0.5833333134651184]]);
+});
+test("hardsigmoid_([1])", async () => {
+    await f("hardsigmoid_", [[1]], [[0.6666666865348816]]);
+});
+test("hardsigmoid_([2])", async () => {
+    await f("hardsigmoid_", [[2]], [[0.8333333134651184]]);
+});
+test("hardsigmoid_([-4])", async () => {
+    await f("hardsigmoid_", [[-4]], [[0]]);
+});
+test("hardsigmoid_([-3])", async () => {
+    await f("hardsigmoid_", [[-3]], [[0]]);
+});
+test("hardsigmoid_([3])", async () => {
+    await f("hardsigmoid_", [[3]], [[1]]);
+});
+test("hardsigmoid_([4])", async () => {
+    await f("hardsigmoid_", [[4]], [[1]]);
+});
+test("hardswish([-2])", async () => {
+    await f("hardswish", [[-2]], [[-0.3333333432674408]]);
+});
+test("hardswish([-2]) gradient", async () => {
+    await b("hardswish", [[-2]], [[-0.1666666865348816]], false);
+});
+test("hardswish([-1])", async () => {
+    await f("hardswish", [[-1]], [[-0.3333333432674408]]);
+});
+test("hardswish([-1]) gradient", async () => {
+    await b("hardswish", [[-1]], [[0.1666666567325592]], false);
+});
+test("hardswish([-0.5])", async () => {
+    await f("hardswish", [[-0.5]], [[-0.2083333283662796]]);
+});
+test("hardswish([-0.5]) gradient", async () => {
+    await b("hardswish", [[-0.5]], [[0.3333333134651184]], false);
+});
+test("hardswish([0])", async () => {
+    await f("hardswish", [[0]], [[0]]);
+});
+test("hardswish([0]) gradient", async () => {
+    await b("hardswish", [[0]], [[0.5]], false);
+});
+test("hardswish([0.5])", async () => {
+    await f("hardswish", [[0.5]], [[0.2916666567325592]]);
+});
+test("hardswish([0.5]) gradient", async () => {
+    await b("hardswish", [[0.5]], [[0.6666666865348816]], false);
+});
+test("hardswish([1])", async () => {
+    await f("hardswish", [[1]], [[0.6666666865348816]]);
+});
+test("hardswish([1]) gradient", async () => {
+    await b("hardswish", [[1]], [[0.8333333730697632]], false);
+});
+test("hardswish([2])", async () => {
+    await f("hardswish", [[2]], [[1.6666666269302368]]);
+});
+test("hardswish([2]) gradient", async () => {
+    await b("hardswish", [[2]], [[1.1666667461395264]], false);
+});
+test("hardswish([-4])", async () => {
+    await f("hardswish", [[-4]], [[0]]);
+});
+test("hardswish([-4]) gradient", async () => {
+    await b("hardswish", [[-4]], [[0]], false);
+});
+test("hardswish([-3])", async () => {
+    await f("hardswish", [[-3]], [[0]]);
+});
+test("hardswish([-3]) gradient", async () => {
+    await b("hardswish", [[-3]], [[0]], false);
+});
+test("hardswish([3])", async () => {
+    await f("hardswish", [[3]], [[3]]);
+});
+test("hardswish([3]) gradient", async () => {
+    await b("hardswish", [[3]], [[1]], false);
+});
+test("hardswish([4])", async () => {
+    await f("hardswish", [[4]], [[4]]);
+});
+test("hardswish([4]) gradient", async () => {
+    await b("hardswish", [[4]], [[1]], false);
+});
+test("hardswish_([-2])", async () => {
+    await f("hardswish_", [[-2]], [[-0.3333333432674408]]);
+});
+test("hardswish_([-1])", async () => {
+    await f("hardswish_", [[-1]], [[-0.3333333432674408]]);
+});
+test("hardswish_([-0.5])", async () => {
+    await f("hardswish_", [[-0.5]], [[-0.2083333283662796]]);
+});
+test("hardswish_([0])", async () => {
+    await f("hardswish_", [[0]], [[0]]);
+});
+test("hardswish_([0.5])", async () => {
+    await f("hardswish_", [[0.5]], [[0.2916666567325592]]);
+});
+test("hardswish_([1])", async () => {
+    await f("hardswish_", [[1]], [[0.6666666865348816]]);
+});
+test("hardswish_([2])", async () => {
+    await f("hardswish_", [[2]], [[1.6666666269302368]]);
+});
+test("hardswish_([-4])", async () => {
+    await f("hardswish_", [[-4]], [[0]]);
+});
+test("hardswish_([-3])", async () => {
+    await f("hardswish_", [[-3]], [[0]]);
+});
+test("hardswish_([3])", async () => {
+    await f("hardswish_", [[3]], [[3]]);
+});
+test("hardswish_([4])", async () => {
+    await f("hardswish_", [[4]], [[4]]);
+});
+test("logsigmoid([-2])", async () => {
+    await f("logsigmoid", [[-2]], [[-2.1269280910491943]]);
+});
+test("logsigmoid([-2]) gradient", async () => {
+    await b("logsigmoid", [[-2]], [[0.8807970881462097]], false);
+});
+test("logsigmoid([-1])", async () => {
+    await f("logsigmoid", [[-1]], [[-1.3132617473602295]]);
+});
+test("logsigmoid([-1]) gradient", async () => {
+    await b("logsigmoid", [[-1]], [[0.7310585975646973]], false);
+});
+test("logsigmoid([-0.5])", async () => {
+    await f("logsigmoid", [[-0.5]], [[-0.9740769863128662]]);
+});
+test("logsigmoid([-0.5]) gradient", async () => {
+    await b("logsigmoid", [[-0.5]], [[0.6224592924118042]], false);
+});
+test("logsigmoid([0])", async () => {
+    await f("logsigmoid", [[0]], [[-0.6931471824645996]]);
+});
+test("logsigmoid([0]) gradient", async () => {
+    await b("logsigmoid", [[0]], [[0.5]], false);
+});
+test("logsigmoid([0.5])", async () => {
+    await f("logsigmoid", [[0.5]], [[-0.4740769863128662]]);
+});
+test("logsigmoid([0.5]) gradient", async () => {
+    await b("logsigmoid", [[0.5]], [[0.3775406777858734]], false);
+});
+test("logsigmoid([1])", async () => {
+    await f("logsigmoid", [[1]], [[-0.3132616877555847]]);
+});
+test("logsigmoid([1]) gradient", async () => {
+    await b("logsigmoid", [[1]], [[0.2689414322376251]], false);
+});
+test("logsigmoid([2])", async () => {
+    await f("logsigmoid", [[2]], [[-0.12692801654338837]]);
+});
+test("logsigmoid([2]) gradient", async () => {
+    await b("logsigmoid", [[2]], [[0.11920291930437088]], false);
+});
+test("logsigmoid_([-2])", async () => {
+    await f("logsigmoid_", [[-2]], [[-2.1269280910491943]]);
+});
+test("logsigmoid_([-1])", async () => {
+    await f("logsigmoid_", [[-1]], [[-1.3132617473602295]]);
+});
+test("logsigmoid_([-0.5])", async () => {
+    await f("logsigmoid_", [[-0.5]], [[-0.9740769863128662]]);
+});
+test("logsigmoid_([0])", async () => {
+    await f("logsigmoid_", [[0]], [[-0.6931471824645996]]);
+});
+test("logsigmoid_([0.5])", async () => {
+    await f("logsigmoid_", [[0.5]], [[-0.4740769863128662]]);
+});
+test("logsigmoid_([1])", async () => {
+    await f("logsigmoid_", [[1]], [[-0.3132616877555847]]);
+});
+test("logsigmoid_([2])", async () => {
+    await f("logsigmoid_", [[2]], [[-0.12692801654338837]]);
+});
+test("mish([-2])", async () => {
+    await f("mish", [[-2]], [[-0.2525014579296112]]);
+});
+test("mish([-2]) gradient", async () => {
+    await b("mish", [[-2]], [[-0.10835510492324829]], false);
+});
+test("mish([-1])", async () => {
+    await f("mish", [[-1]], [[-0.3034014403820038]]);
+});
+test("mish([-1]) gradient", async () => {
+    await b("mish", [[-1]], [[0.059216730296611786]], false);
+});
+test("mish([-0.5])", async () => {
+    await f("mish", [[-0.5]], [[-0.22074376046657562]]);
+});
+test("mish([-0.5]) gradient", async () => {
+    await b("mish", [[-0.5]], [[0.2895106375217438]], false);
+});
+test("mish([0])", async () => {
+    await f("mish", [[0]], [[0]]);
+});
+test("mish([0]) gradient", async () => {
+    await b("mish", [[0]], [[0.6000000238418579]], false);
+});
+test("mish([0.5])", async () => {
+    await f("mish", [[0.5]], [[0.37524524331092834]]);
+});
+test("mish([0.5]) gradient", async () => {
+    await b("mish", [[0.5]], [[0.8864244222640991]], false);
+});
+test("mish([1])", async () => {
+    await f("mish", [[1]], [[0.8650983572006226]]);
+});
+test("mish([1]) gradient", async () => {
+    await b("mish", [[1]], [[1.0490362644195557]], false);
+});
+test("mish([2])", async () => {
+    await f("mish", [[2]], [[1.9439589977264404]]);
+});
+test("mish([2]) gradient", async () => {
+    await b("mish", [[2]], [[1.0693179368972778]], false);
+});
+test("mish_([-2])", async () => {
+    await f("mish_", [[-2]], [[-0.2525014579296112]]);
+});
+test("mish_([-1])", async () => {
+    await f("mish_", [[-1]], [[-0.3034014403820038]]);
+});
+test("mish_([-0.5])", async () => {
+    await f("mish_", [[-0.5]], [[-0.22074376046657562]]);
+});
+test("mish_([0])", async () => {
+    await f("mish_", [[0]], [[0]]);
+});
+test("mish_([0.5])", async () => {
+    await f("mish_", [[0.5]], [[0.37524524331092834]]);
+});
+test("mish_([1])", async () => {
+    await f("mish_", [[1]], [[0.8650983572006226]]);
+});
+test("mish_([2])", async () => {
+    await f("mish_", [[2]], [[1.9439589977264404]]);
+});
+test("quickGelu([-2])", async () => {
+    await f("quickGelu", [[-2]], [[-0.06434137374162674]]);
+});
+test("quickGelu([-2]) gradient", async () => {
+    await b("quickGelu", [[-2]], [[-0.07381534576416016]], false);
+});
+test("quickGelu([-1])", async () => {
+    await f("quickGelu", [[-1]], [[-0.15420423448085785]]);
+});
+test("quickGelu([-1]) gradient", async () => {
+    await b("quickGelu", [[-1]], [[-0.06777961552143097]], false);
+});
+test("quickGelu([-0.5])", async () => {
+    await f("quickGelu", [[-0.5]], [[-0.14961156249046326]]);
+});
+test("quickGelu([-0.5]) gradient", async () => {
+    await b("quickGelu", [[-0.5]], [[0.12077808380126953]], false);
+});
+test("quickGelu([0])", async () => {
+    await f("quickGelu", [[0]], [[0]]);
+});
+test("quickGelu([0]) gradient", async () => {
+    await b("quickGelu", [[0]], [[0.5]], false);
+});
+test("quickGelu([0.5])", async () => {
+    await f("quickGelu", [[0.5]], [[0.35038843750953674]]);
+});
+test("quickGelu([0.5]) gradient", async () => {
+    await b("quickGelu", [[0.5]], [[0.8792219161987305]], false);
+});
+test("quickGelu([1])", async () => {
+    await f("quickGelu", [[1]], [[0.845795750617981]]);
+});
+test("quickGelu([1]) gradient", async () => {
+    await b("quickGelu", [[1]], [[1.0677796602249146]], false);
+});
+test("quickGelu([2])", async () => {
+    await f("quickGelu", [[2]], [[1.935658574104309]]);
+});
+test("quickGelu([2]) gradient", async () => {
+    await b("quickGelu", [[2]], [[1.0738154649734497]], false);
+});
+test("quickGelu_([-2])", async () => {
+    await f("quickGelu_", [[-2]], [[-0.06434137374162674]]);
+});
+test("quickGelu_([-1])", async () => {
+    await f("quickGelu_", [[-1]], [[-0.15420423448085785]]);
+});
+test("quickGelu_([-0.5])", async () => {
+    await f("quickGelu_", [[-0.5]], [[-0.14961156249046326]]);
+});
+test("quickGelu_([0])", async () => {
+    await f("quickGelu_", [[0]], [[0]]);
+});
+test("quickGelu_([0.5])", async () => {
+    await f("quickGelu_", [[0.5]], [[0.35038843750953674]]);
+});
+test("quickGelu_([1])", async () => {
+    await f("quickGelu_", [[1]], [[0.845795750617981]]);
+});
+test("quickGelu_([2])", async () => {
+    await f("quickGelu_", [[2]], [[1.935658574104309]]);
+});
+test("relu6([-2])", async () => {
+    await f("relu6", [[-2]], [[0]]);
+});
+test("relu6([-2]) gradient", async () => {
+    await b("relu6", [[-2]], [[0]], false);
+});
+test("relu6([-1])", async () => {
+    await f("relu6", [[-1]], [[0]]);
+});
+test("relu6([-1]) gradient", async () => {
+    await b("relu6", [[-1]], [[0]], false);
+});
+test("relu6([-0.5])", async () => {
+    await f("relu6", [[-0.5]], [[0]]);
+});
+test("relu6([-0.5]) gradient", async () => {
+    await b("relu6", [[-0.5]], [[0]], false);
+});
+test("relu6([0])", async () => {
+    await f("relu6", [[0]], [[0]]);
+});
+test("relu6([0]) gradient", async () => {
+    await b("relu6", [[0]], [[0]], false);
+});
+test("relu6([0.5])", async () => {
+    await f("relu6", [[0.5]], [[0.5]]);
+});
+test("relu6([0.5]) gradient", async () => {
+    await b("relu6", [[0.5]], [[1]], false);
+});
+test("relu6([1])", async () => {
+    await f("relu6", [[1]], [[1]]);
+});
+test("relu6([1]) gradient", async () => {
+    await b("relu6", [[1]], [[1]], false);
+});
+test("relu6([2])", async () => {
+    await f("relu6", [[2]], [[2]]);
+});
+test("relu6([2]) gradient", async () => {
+    await b("relu6", [[2]], [[1]], false);
+});
+test("relu6([3])", async () => {
+    await f("relu6", [[3]], [[3]]);
+});
+test("relu6([3]) gradient", async () => {
+    await b("relu6", [[3]], [[1]], false);
+});
+test("relu6([6])", async () => {
+    await f("relu6", [[6]], [[6]]);
+});
+test("relu6([6]) gradient", async () => {
+    await b("relu6", [[6]], [[0]], false);
+});
+test("relu6([7])", async () => {
+    await f("relu6", [[7]], [[6]]);
+});
+test("relu6([7]) gradient", async () => {
+    await b("relu6", [[7]], [[0]], false);
+});
+test("relu6_([-2])", async () => {
+    await f("relu6_", [[-2]], [[0]]);
+});
+test("relu6_([-1])", async () => {
+    await f("relu6_", [[-1]], [[0]]);
+});
+test("relu6_([-0.5])", async () => {
+    await f("relu6_", [[-0.5]], [[0]]);
+});
+test("relu6_([0])", async () => {
+    await f("relu6_", [[0]], [[0]]);
+});
+test("relu6_([0.5])", async () => {
+    await f("relu6_", [[0.5]], [[0.5]]);
+});
+test("relu6_([1])", async () => {
+    await f("relu6_", [[1]], [[1]]);
+});
+test("relu6_([2])", async () => {
+    await f("relu6_", [[2]], [[2]]);
+});
+test("relu6_([3])", async () => {
+    await f("relu6_", [[3]], [[3]]);
+});
+test("relu6_([6])", async () => {
+    await f("relu6_", [[6]], [[6]]);
+});
+test("relu6_([7])", async () => {
+    await f("relu6_", [[7]], [[6]]);
+});
+test("selu([-2])", async () => {
+    await f("selu", [[-2]], [[-1.5201665163040161]]);
+});
+test("selu([-2]) gradient", async () => {
+    await b("selu", [[-2]], [[0.23793286085128784]], false);
+});
+test("selu([-1])", async () => {
+    await f("selu", [[-1]], [[-1.1113307476043701]]);
+});
+test("selu([-1]) gradient", async () => {
+    await b("selu", [[-1]], [[0.6467686295509338]], false);
+});
+test("selu([-0.5])", async () => {
+    await f("selu", [[-0.5]], [[-0.6917581558227539]]);
+});
+test("selu([-0.5]) gradient", async () => {
+    await b("selu", [[-0.5]], [[1.0663411617279053]], false);
+});
+test("selu([0])", async () => {
+    await f("selu", [[0]], [[0]]);
+});
+test("selu([0]) gradient", async () => {
+    await b("selu", [[0]], [[1.7580993175506592]], false);
+});
+test("selu([0.5])", async () => {
+    await f("selu", [[0.5]], [[0.5253505110740662]]);
+});
+test("selu([0.5]) gradient", async () => {
+    await b("selu", [[0.5]], [[1.0507010221481323]], false);
+});
+test("selu([1])", async () => {
+    await f("selu", [[1]], [[1.0507010221481323]]);
+});
+test("selu([1]) gradient", async () => {
+    await b("selu", [[1]], [[1.0507010221481323]], false);
+});
+test("selu([2])", async () => {
+    await f("selu", [[2]], [[2.1014020442962646]]);
+});
+test("selu([2]) gradient", async () => {
+    await b("selu", [[2]], [[1.0507010221481323]], false);
+});
+test("selu_([-2])", async () => {
+    await f("selu_", [[-2]], [[-1.5201665163040161]]);
+});
+test("selu_([-1])", async () => {
+    await f("selu_", [[-1]], [[-1.1113307476043701]]);
+});
+test("selu_([-0.5])", async () => {
+    await f("selu_", [[-0.5]], [[-0.6917581558227539]]);
+});
+test("selu_([0])", async () => {
+    await f("selu_", [[0]], [[0]]);
+});
+test("selu_([0.5])", async () => {
+    await f("selu_", [[0.5]], [[0.5253505110740662]]);
+});
+test("selu_([1])", async () => {
+    await f("selu_", [[1]], [[1.0507010221481323]]);
+});
+test("selu_([2])", async () => {
+    await f("selu_", [[2]], [[2.1014020442962646]]);
+});

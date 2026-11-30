@@ -1165,6 +1165,42 @@ export class Tensor extends TensorBase {
         return elementwiseInplace("div", this, other);
     }
     /**
+    * ![Plot of erf and its gradient](../../plots/erf.svg)
+    *
+    * Calculates:
+    * ```js
+    * var ax = abs(input); var t = 1.0 / (1.0 + 0.3275911 * ax); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax); output = sign(input) * (1.0 - q)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = outputGrad * 1.1283791670955126 * exp(-input * input)
+    * ```
+    *
+    * @returns the output tensor
+    */
+    erf(): Tensor {
+        return ops.erf(this);
+    }
+    /**
+    * ![Plot of erf and its gradient](../../plots/erf.svg)
+    *
+    * Calculates:
+    * ```js
+    * var ax = abs(input); var t = 1.0 / (1.0 + 0.3275911 * ax); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax); output = sign(input) * (1.0 - q)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = outputGrad * 1.1283791670955126 * exp(-input * input)
+    * ```
+    *
+    * @returns the output tensor
+    */
+    erf_(): Tensor {
+        return elementwiseInplace("erf", this);
+    }
+    /**
     * ![Plot of exp and its gradient](../../plots/exp.svg)
     *
     * Calculates:
@@ -2494,6 +2530,340 @@ export class Tensor extends TensorBase {
     */
     xlogy_(other: number | Tensor): Tensor {
         return elementwiseInplace("xlogy", this, other);
+    }
+    /**
+    * ![Plot of gelu and its gradient](../../plots/gelu.svg)
+    *
+    * Calculates:
+    * ```js
+    * var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); output = 0.5 * input * (input >= 0.0 ? 2.0 - q : q)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); inputGrad = outputGrad * (0.5 * (input >= 0.0 ? 2.0 - q : q) + input * 0.3989422804014327 * exp(-0.5 * input * input))
+    * ```
+    *
+    * @param approximate `"none"` computes `gelu`, `"tanh"` computes `geluTanh`
+    * @returns the output tensor
+    */
+    gelu(approximate: "none" | "tanh" = "none"): Tensor {
+        return ops.gelu(this, approximate);
+    }
+    /**
+    * ![Plot of gelu and its gradient](../../plots/gelu.svg)
+    *
+    * Calculates:
+    * ```js
+    * var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); output = 0.5 * input * (input >= 0.0 ? 2.0 - q : q)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var z = abs(input) * 0.7071067811865476; var t = 1.0 / (1.0 + 0.3275911 * z); var q = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z); inputGrad = outputGrad * (0.5 * (input >= 0.0 ? 2.0 - q : q) + input * 0.3989422804014327 * exp(-0.5 * input * input))
+    * ```
+    *
+    * @param approximate `"none"` computes `gelu`, `"tanh"` computes `geluTanh`
+    * @returns the output tensor
+    */
+    gelu_(approximate: "none" | "tanh" = "none"): Tensor {
+        switch (approximate) {
+            case "none":
+                break;
+            case "tanh":
+                return elementwiseInplace("geluTanh", this);
+            default:
+                throw new Error(`gelu: approximate must be 'none' or 'tanh', got '${approximate}'`);
+        }
+        return elementwiseInplace("gelu", this);
+    }
+    /**
+    * ![Plot of geluTanh and its gradient](../../plots/geluTanh.svg)
+    *
+    * Calculates:
+    * ```js
+    * var u = 0.7978845608028654 * (input + 0.044715 * input * input * input); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); output = 0.5 * input * (1.0 + th)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var x2 = input * input; var u = 0.7978845608028654 * (input + 0.044715 * input * x2); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); inputGrad = outputGrad * (0.5 * (1.0 + th) + 0.5 * input * (1.0 - th * th) * 0.7978845608028654 * (1.0 + 0.134145 * x2))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    geluTanh(): Tensor {
+        return ops.geluTanh(this);
+    }
+    /**
+    * ![Plot of geluTanh and its gradient](../../plots/geluTanh.svg)
+    *
+    * Calculates:
+    * ```js
+    * var u = 0.7978845608028654 * (input + 0.044715 * input * input * input); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); output = 0.5 * input * (1.0 + th)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var x2 = input * input; var u = 0.7978845608028654 * (input + 0.044715 * input * x2); var th = abs(u) >= 9.0 ? sign(u) : tanh(min(max(u, -9.0), 9.0)); inputGrad = outputGrad * (0.5 * (1.0 + th) + 0.5 * input * (1.0 - th * th) * 0.7978845608028654 * (1.0 + 0.134145 * x2))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    geluTanh_(): Tensor {
+        return elementwiseInplace("geluTanh", this);
+    }
+    /**
+    * ![Plot of hardsigmoid and its gradient](../../plots/hardsigmoid.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(max(input + 3.0, 0.0), 6.0) / 6.0
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > -3.0 && input < 3.0 ? outputGrad / 6.0 : 0.0
+    * ```
+    *
+    * @returns the output tensor
+    */
+    hardsigmoid(): Tensor {
+        return ops.hardsigmoid(this);
+    }
+    /**
+    * ![Plot of hardsigmoid and its gradient](../../plots/hardsigmoid.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(max(input + 3.0, 0.0), 6.0) / 6.0
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > -3.0 && input < 3.0 ? outputGrad / 6.0 : 0.0
+    * ```
+    *
+    * @returns the output tensor
+    */
+    hardsigmoid_(): Tensor {
+        return elementwiseInplace("hardsigmoid", this);
+    }
+    /**
+    * ![Plot of hardswish and its gradient](../../plots/hardswish.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = input * min(max(input + 3.0, 0.0), 6.0) / 6.0
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input <= -3.0 ? 0.0 : (input < 3.0 ? outputGrad * (input / 3.0 + 0.5) : outputGrad)
+    * ```
+    *
+    * @returns the output tensor
+    */
+    hardswish(): Tensor {
+        return ops.hardswish(this);
+    }
+    /**
+    * ![Plot of hardswish and its gradient](../../plots/hardswish.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = input * min(max(input + 3.0, 0.0), 6.0) / 6.0
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input <= -3.0 ? 0.0 : (input < 3.0 ? outputGrad * (input / 3.0 + 0.5) : outputGrad)
+    * ```
+    *
+    * @returns the output tensor
+    */
+    hardswish_(): Tensor {
+        return elementwiseInplace("hardswish", this);
+    }
+    /**
+    * ![Plot of logsigmoid and its gradient](../../plots/logsigmoid.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(input, 0.0) - log(1.0 + exp(-abs(input)))
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var e = exp(-abs(input)); inputGrad = outputGrad * (input >= 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    logsigmoid(): Tensor {
+        return ops.logsigmoid(this);
+    }
+    /**
+    * ![Plot of logsigmoid and its gradient](../../plots/logsigmoid.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(input, 0.0) - log(1.0 + exp(-abs(input)))
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var e = exp(-abs(input)); inputGrad = outputGrad * (input >= 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    logsigmoid_(): Tensor {
+        return elementwiseInplace("logsigmoid", this);
+    }
+    /**
+    * ![Plot of mish and its gradient](../../plots/mish.svg)
+    *
+    * Calculates:
+    * ```js
+    * var e = exp(min(input, 20.0)); var n = e * (e + 2.0); output = input * (n / (n + 2.0))
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var e = exp(min(input, 20.0)); var n = e * (e + 2.0); var d = n + 2.0; inputGrad = outputGrad * (n / d + input * (4.0 * (n + 1.0) / (d * d)) * (e / (1.0 + e)))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    mish(): Tensor {
+        return ops.mish(this);
+    }
+    /**
+    * ![Plot of mish and its gradient](../../plots/mish.svg)
+    *
+    * Calculates:
+    * ```js
+    * var e = exp(min(input, 20.0)); var n = e * (e + 2.0); output = input * (n / (n + 2.0))
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var e = exp(min(input, 20.0)); var n = e * (e + 2.0); var d = n + 2.0; inputGrad = outputGrad * (n / d + input * (4.0 * (n + 1.0) / (d * d)) * (e / (1.0 + e)))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    mish_(): Tensor {
+        return elementwiseInplace("mish", this);
+    }
+    /**
+    * ![Plot of quickGelu and its gradient](../../plots/quickGelu.svg)
+    *
+    * Calculates:
+    * ```js
+    * var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); output = input * s
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); inputGrad = outputGrad * (s + z * s * (1.0 - s))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    quickGelu(): Tensor {
+        return ops.quickGelu(this);
+    }
+    /**
+    * ![Plot of quickGelu and its gradient](../../plots/quickGelu.svg)
+    *
+    * Calculates:
+    * ```js
+    * var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); output = input * s
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * var z = 1.702 * input; var e = exp(-abs(z)); var s = z >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e); inputGrad = outputGrad * (s + z * s * (1.0 - s))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    quickGelu_(): Tensor {
+        return elementwiseInplace("quickGelu", this);
+    }
+    /**
+    * ![Plot of relu6 and its gradient](../../plots/relu6.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(max(input, 0.0), 6.0)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > 0.0 && input < 6.0 ? outputGrad : 0.0
+    * ```
+    *
+    * @returns the output tensor
+    */
+    relu6(): Tensor {
+        return ops.relu6(this);
+    }
+    /**
+    * ![Plot of relu6 and its gradient](../../plots/relu6.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = min(max(input, 0.0), 6.0)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > 0.0 && input < 6.0 ? outputGrad : 0.0
+    * ```
+    *
+    * @returns the output tensor
+    */
+    relu6_(): Tensor {
+        return elementwiseInplace("relu6", this);
+    }
+    /**
+    * ![Plot of selu and its gradient](../../plots/selu.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = input > 0.0 ? 1.0507009873554805 * input : 1.7580993408473766 * (exp(min(input, 0.0)) - 1.0)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > 0.0 ? outputGrad * 1.0507009873554805 : outputGrad * 1.7580993408473766 * exp(min(input, 0.0))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    selu(): Tensor {
+        return ops.selu(this);
+    }
+    /**
+    * ![Plot of selu and its gradient](../../plots/selu.svg)
+    *
+    * Calculates:
+    * ```js
+    * output = input > 0.0 ? 1.0507009873554805 * input : 1.7580993408473766 * (exp(min(input, 0.0)) - 1.0)
+    * ```
+    *
+    * Gradient:
+    * ```js
+    * inputGrad = input > 0.0 ? outputGrad * 1.0507009873554805 : outputGrad * 1.7580993408473766 * exp(min(input, 0.0))
+    * ```
+    *
+    * @returns the output tensor
+    */
+    selu_(): Tensor {
+        return elementwiseInplace("selu", this);
     }
     /**
     * Calculates:
