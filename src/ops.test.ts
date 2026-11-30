@@ -1,5 +1,155 @@
 import { ones } from "./factories";
-import { tensor } from "./ops_artisanal";
+import { bmm, clone, conv2d, matmul, mm, tensor } from "./ops_artisanal";
+import { elementwiseGrad } from "./dispatch_elementwise";
+import { reduceGrad } from "./dispatch_reduce";
+import type { Dtype } from "./dtype";
+import { KernelNode, ViewNode } from "./graph";
+import { noGrad } from "./autograd";
+import { Tensor } from "./tensor";
+
+for (const dtype of ["int32", "uint8", "float16"] as Dtype[]) {
+    test(`${dtype} storage and float32 kernel rejection`, async () => {
+        if (dtype === "float16" && typeof (globalThis as any).Float16Array === "undefined") return;
+        const x = tensor({ data: [[1, 2], [3, 4]], dtype });
+        const f = tensor([[1, 2], [3, 4]]);
+        expect(await x.t().toArrayAsync()).toEqual([[1, 3], [2, 4]]);
+        expect(await x.reshape([4]).toArrayAsync()).toEqual([1, 2, 3, 4]);
+        const error = `dtype ${dtype} is not supported; only float32`;
+        expect(() => x.abs()).toThrow(error);
+        expect(() => x.add(x)).toThrow(error);
+        expect(() => f.add(x)).toThrow(error);
+        expect(() => x.add(f)).toThrow(error);
+        expect(() => x.add(1)).toThrow(error);
+        expect(() => x.add_(1)).toThrow(error);
+        expect(() => f.add_(x)).toThrow(error);
+        expect(() => x.uniform_(0, 1)).toThrow(error);
+        expect(() => x.sum()).toThrow(error);
+        expect(() => matmul(x, f)).toThrow(error);
+        expect(() => mm(f, x)).toThrow(error);
+        expect(() => bmm(x.unsqueeze(0), f.unsqueeze(0))).toThrow(error);
+        expect(() => matmul(x.reshape([4]), f.reshape([4]))).toThrow(error);
+        expect(() => matmul(x, tensor([1, 2]))).toThrow(error);
+        expect(() => conv2d(x.reshape([1, 1, 2, 2]), f.reshape([1, 1, 2, 2]))).toThrow(error);
+        expect(() => conv2d(f.reshape([1, 1, 2, 2]), f.reshape([1, 1, 2, 2]), tensor({ data: [1], dtype }))).toThrow(error);
+        expect(() => elementwiseGrad("add", x, f, f)).toThrow(error);
+        expect(() => reduceGrad("sum", tensor({ data: [1, 2], dtype }), f, tensor([1, 2]), [1], false)).toThrow(error);
+    });
+}
+
+test("float32 dtype kernel controls", async () => {
+    const x = tensor([[1, 2], [3, 4]]);
+    expect(await x.add(1).toArrayAsync()).toEqual([[2, 3], [4, 5]]);
+    expect(await x.sum().toArrayAsync()).toEqual(10);
+    expect(await matmul(x, x).toArrayAsync()).toEqual([[7, 10], [15, 22]]);
+});
+
+// Values and strides below were recorded from PyTorch clone with both memory formats.
+test("clone copies logical values and preserves only dense layouts", async () => {
+    const matrix = tensor([[1, 2, 3], [4, 5, 6]]);
+    const permuted = tensor(Array.from({ length: 24 }, (_, i) => i + 1))
+        .view([2, 2, 2, 3]).transpose(0, 2).transpose(1, 2).transpose(2, 3);
+    const cases = [
+        {
+            input: matrix,
+            values: [[1, 2, 3], [4, 5, 6]],
+            preserved: [3, 1],
+            contiguous: [3, 1],
+        },
+        {
+            input: matrix.t(),
+            values: [[1, 4], [2, 5], [3, 6]],
+            preserved: [1, 3],
+            contiguous: [2, 1],
+        },
+        {
+            input: permuted,
+            values: [
+                [[[1, 7], [2, 8], [3, 9]], [[13, 19], [14, 20], [15, 21]]],
+                [[[4, 10], [5, 11], [6, 12]], [[16, 22], [17, 23], [18, 24]]],
+            ],
+            preserved: [3, 12, 1, 6],
+            contiguous: [12, 6, 2, 1],
+        },
+        {
+            input: new Tensor({
+                data: Array.from({ length: 12 }, (_, i) => i + 1),
+                shape: [3, 2],
+                strides: [4, 2],
+            }),
+            values: [[1, 3], [5, 7], [9, 11]],
+            preserved: [2, 1],
+            contiguous: [2, 1],
+        },
+        {
+            input: tensor([[1, 2, 3]]).expand([2, 3]),
+            values: [[1, 2, 3], [1, 2, 3]],
+            preserved: [3, 1],
+            contiguous: [3, 1],
+        },
+        {
+            input: new Tensor({ data: [1, 2, 3, 4, 5, 6], shape: [2, 1, 3], strides: [3, 99, 1] }),
+            values: [[[1, 2, 3]], [[4, 5, 6]]],
+            preserved: [3, 99, 1],
+            contiguous: [3, 3, 1],
+        },
+    ];
+    for (const { input, values, preserved, contiguous } of cases) {
+        const preservedClone = clone(input);
+        const contiguousClone = clone(input, "contiguousFormat");
+        expect(preservedClone.strides).toEqual(preserved);
+        expect(contiguousClone.strides).toEqual(contiguous);
+        expect(await preservedClone.toArrayAsync()).toEqual(values);
+        expect(await contiguousClone.toArrayAsync()).toEqual(values);
+        expect(preservedClone.storage).not.toBe(input.storage);
+        expect(contiguousClone.storage).not.toBe(input.storage);
+    }
+});
+
+// Strides recorded from PyTorch clone with both memory formats.
+test("clone preserves empty strides or produces contiguous strides", async () => {
+    const cases = [
+        { shape: [0, 3], strides: [1, 5], preserved: [1, 5], contiguous: [3, 1] },
+        { shape: [2, 0], strides: [0, 1], preserved: [0, 1], contiguous: [1, 1] },
+        { shape: [2, 0, 3], strides: [0, 9, 1], preserved: [0, 9, 1], contiguous: [3, 3, 1] },
+    ];
+    for (const { shape, strides, preserved, contiguous } of cases) {
+        const input = new Tensor({ data: [], shape, strides });
+        const preservedClone = clone(input);
+        const contiguousClone = clone(input, "contiguousFormat");
+        expect(preservedClone.shape).toEqual(shape);
+        expect(preservedClone.strides).toEqual(preserved);
+        expect(contiguousClone.strides).toEqual(contiguous);
+        expect(await preservedClone.toArrayAsync()).toEqual(await contiguousClone.toArrayAsync());
+    }
+});
+
+test("clone is independent even when an input or clone is mutated before evaluation", async () => {
+    const input = tensor([[1, 2, 3], [4, 5, 6]]);
+    const result = clone(input.t());
+    input.add_(10);
+    expect(await result.toArrayAsync()).toEqual([[1, 4], [2, 5], [3, 6]]);
+    result.add_(1);
+    expect(await result.toArrayAsync()).toEqual([[2, 5], [3, 6], [4, 7]]);
+    expect(await input.toArrayAsync()).toEqual([[11, 12, 13], [14, 15, 16]]);
+});
+
+test("clone dispatches a single flat copy for contiguous and dense preserved inputs", () => {
+    const input = tensor([[1, 2, 3], [4, 5, 6]]);
+    const contiguous = clone(input);
+    expect((contiguous.node.node as KernelNode).kernel.spec.name).toBe("copy");
+    expect((contiguous.node.node as KernelNode).inputs[0]).toBe(input.node);
+    const transposed = clone(input.t());
+    const view = transposed.node.node as ViewNode;
+    expect((view.inputs[0].node as KernelNode).kernel.spec.name).toBe("copy");
+});
+
+test("clone rejects unsupported gradients, dtypes and memory formats", () => {
+    const input = tensor({ data: [1, 2], requiresGrad: true });
+    expect(() => clone(input)).toThrow("clone gradient not supported");
+    expect(noGrad(() => clone(input)).requiresGrad).toBe(false);
+    expect(() => clone(tensor({ data: [1, 2], dtype: "int32" }))).toThrow("float32");
+    expect(() => clone(tensor([1]), "invalid" as any)).toThrow("memory format");
+});
 
 test("sigmoid(1).size == 307", async () => {
     // prime number > 300

@@ -117,6 +117,23 @@ export abstract class Kernel {
         }
     }
 
+    /** Kernels read and write storage as their bindings' types, so mismatched tensors would be reinterpreted. */
+    checkDtypes(inputs: readonly { dtype: Dtype }[], outputs: readonly { dtype: Dtype }[]): void {
+        for (let i = 0; i < inputs.length; i++) {
+            this.checkDtype(inputs[i].dtype, this._spec.inputs[i]);
+        }
+        for (let i = 0; i < outputs.length; i++) {
+            this.checkDtype(outputs[i].dtype, this._spec.outputs[i]);
+        }
+    }
+
+    private checkDtype(dtype: Dtype, binding: KernelInputSpec): void {
+        const expected = shaderTypeToDtype(binding.shaderType);
+        if (dtype !== expected) {
+            throw new Error(`${this._spec.name}: dtype ${dtype} is not supported; only ${expected}`);
+        }
+    }
+
     abstract run(
         inputs: UntypedStorage[],
         parameters: KernelParamsInput,
