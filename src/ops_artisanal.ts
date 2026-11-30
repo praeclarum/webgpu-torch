@@ -16,14 +16,339 @@ import {
     canonicalizeDim,
     computeViewStrides,
     stridedShapeIsDense,
+    type StridedView,
+    diagonalView,
+    narrowView,
+    selectView,
+    sliceView,
+    stridedShapeIsContiguous,
+    stridedShapeIsNonOverlapping,
+    stridedViewExtent,
+    unsqueezeView,
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
-import { GatherFunction, LinearFunction, MatmulFunction, transposeBackward } from "./functions_artisanal";
+import {
+    CatFunction,
+    GatherFunction,
+    LinearFunction,
+    MatmulFunction,
+    isSkippedByCat,
+    selectionBackward,
+    transposeBackward,
+} from "./functions_artisanal";
 import { elementwise } from "./dispatch_elementwise";
+import { viewableStorageSize } from "./graph";
 
-export function cat(inputs: Tensor[], dim: number): Tensor {
-    throw new Error("cat not implemented yet");
+/**
+ * Concatenates `tensors` along `dim`. They must have the same dtype and
+ * device, and the same shape except along `dim`; as in PyTorch, 1D tensors
+ * with no elements are ignored. Each tensor is copied into its slice of a
+ * new contiguous output, with no other temporaries.
+ */
+export function cat(tensors: Tensor[], dim: number = 0): Tensor {
+    check(tensors.length > 0, () => "cat(): expected a non-empty list of Tensors");
+    const parts = tensors.filter((t) => !isSkippedByCat(t));
+    const first = parts.length > 0 ? parts[0] : tensors[0];
+    const d = canonicalizeDim(first.ndim, dim);
+    for (let i = 0; i < tensors.length; i++) {
+        const t = tensors[i];
+        check(t.dtype === first.dtype, () => `cat(): expected all tensors to have dtype ${first.dtype}, but tensor ${i} has dtype ${t.dtype}`);
+        check(t.device === first.device, () => `cat(): expected all tensors to be on the same device, but tensor ${i} is on ${t.device.id}`);
+        if (isSkippedByCat(t)) {
+            continue;
+        }
+        check(t.ndim === first.ndim, () => `Tensors must have same number of dimensions: got ${first.ndim} and ${t.ndim}`);
+        for (let j = 0; j < t.ndim; j++) {
+            check(
+                j === d || t.shape[j] === first.shape[j],
+                () => `Sizes of tensors must match except in dimension ${d}. Expected size ${first.shape[j]} but got size ${t.shape[j]} for tensor number ${i} in the list.`
+            );
+        }
+    }
+    if (shouldCreateGradient(...tensors)) {
+        return CatFunction.apply(d, ...tensors);
+    }
+    return CatFunction.forward([d, ...tensors]);
+}
+
+/** Concatenates `tensors`, which must all have the same shape, along a new dimension `dim`. */
+export function stack(tensors: Tensor[], dim: number = 0): Tensor {
+    check(tensors.length > 0, () => "stack expects a non-empty TensorList");
+    const shape = tensors[0].shape;
+    for (let i = 1; i < tensors.length; i++) {
+        check(
+            shapesAreEqual(tensors[i].shape, shape),
+            () => `stack expects each tensor to be equal size, but got [${shape}] at entry 0 and [${tensors[i].shape}] at entry ${i}`
+        );
+    }
+    const d = canonicalizeDim(shape.length + 1, dim);
+    return cat(tensors.map((t) => unsqueeze(t, d)), d);
+}
+
+/**
+ * A view of `input` with the geometry that `select` computes from
+ * `input`'s, keeping some of its elements. Its gradient flows back through
+ * the same selection.
+ */
+function selection(input: Tensor, select: (view: StridedView) => StridedView): Tensor {
+    return input.withView(select(input), selectionBackward(select));
+}
+
+function checkIntegers(op: string, values: { [name: string]: number }): void {
+    for (const name in values) {
+        check(Number.isInteger(values[name]), () => `${op}(): ${name} must be an integer, got ${values[name]}`);
+    }
+}
+
+/**
+ * The view of `length` elements of `dim` from `start`, which may be
+ * negative to count from the end. Shares `input`'s storage.
+ */
+export function narrow(input: Tensor, dim: number, start: number, length: number): Tensor {
+    check(input.ndim > 0, () => "narrow() cannot be applied to a 0-dim tensor.");
+    checkIntegers("narrow", { start, length });
+    const d = canonicalizeDim(input.ndim, dim);
+    const size = input.shape[d];
+    check(start >= -size && start <= size, () => `start out of range (expected to be in range of [${-size}, ${size}], but got ${start})`);
+    check(length >= 0, () => "narrow(): length must be non-negative.");
+    const s = start < 0 ? start + size : start;
+    check(s + length <= size, () => `start (${s}) + length (${length}) exceeds dimension size (${size}).`);
+    return selection(input, (view) => narrowView(view, d, s, length));
+}
+
+/**
+ * The view of element `index` of `dim`, which may be negative to count
+ * from the end, with `dim` removed. Shares `input`'s storage.
+ */
+export function select(input: Tensor, dim: number, index: number): Tensor {
+    check(input.ndim > 0, () => "select() cannot be applied to a 0-dim tensor.");
+    checkIntegers("select", { index });
+    const d = canonicalizeDim(input.ndim, dim);
+    const i = canonicalIndex(input.shape, d, index);
+    return selection(input, (view) => selectView(view, d, i));
+}
+
+/**
+ * The view of every `step`th element of `dim` from `start` up to, but not
+ * including, `end`, like the Python slice `start:end:step`. Bounds may be
+ * negative to count from the end, are clamped to the dimension, and
+ * default to its whole length; `step` must be positive. Shares `input`'s
+ * storage.
+ */
+export function slice(
+    input: Tensor,
+    dim: number = 0,
+    start: number | null = null,
+    end: number | null = null,
+    step: number = 1
+): Tensor {
+    check(input.ndim > 0, () => "slice() cannot be applied to a 0-dim tensor.");
+    const d = canonicalizeDim(input.ndim, dim);
+    const [s, length] = sliceRange(input.shape[d], start, end, step);
+    return selection(input, (view) => sliceView(view, d, s, length, step));
+}
+
+/**
+ * One entry of `index`. An integer selects an element of its dimension and
+ * removes it; a Python slice such as `":"`, `"1:"`, `":-1"` or `"::2"`
+ * slices its dimension; `null` inserts a dimension of size 1; and `"..."`
+ * stands for every dimension that no other entry indexes.
+ */
+export type TensorIndex = number | string | null;
+
+/**
+ * Indexes `input` like Python's `input[indices]` with basic indexing, which
+ * JavaScript has no syntax for: `index(x, "...", ":2")` is `x[..., :2]` and
+ * `index(cache, ":", ":", pos)` is `cache[:, :, pos]`. The result is a view
+ * sharing `input`'s storage, so writing it in place, as in
+ * `index(cache, ":", ":", pos).copy_(k)`, writes `input`.
+ */
+export function index(input: Tensor, ...indices: TensorIndex[]): Tensor {
+    const ellipses = indices.filter((i) => i === "...").length;
+    check(ellipses <= 1, () => "an index can only have a single ellipsis ('...')");
+    const indexed = indices.filter((i) => i !== null && i !== "...").length;
+    check(indexed <= input.ndim, () => `too many indices for tensor of dimension ${input.ndim}`);
+    const steps: ((view: StridedView) => StridedView)[] = [];
+    let view: StridedView = input;
+    let dim = 0;
+    for (const i of indices) {
+        let step: (view: StridedView) => StridedView;
+        if (i === "...") {
+            dim += input.ndim - indexed;
+            continue;
+        } else if (i === null) {
+            const d = dim++;
+            step = (v) => unsqueezeView(v, d);
+        } else if (typeof i === "number") {
+            checkIntegers("index", { index: i });
+            const d = dim;
+            const k = canonicalIndex(view.shape, d, i);
+            step = (v) => selectView(v, d, k);
+        } else {
+            const [start, end, stride] = parseSlice(i);
+            const d = dim++;
+            const [s, length] = sliceRange(view.shape[d], start, end, stride);
+            step = (v) => sliceView(v, d, s, length, stride);
+        }
+        steps.push(step);
+        view = step(view);
+    }
+    return selection(input, (v) => steps.reduce((w, step) => step(w), v));
+}
+
+/**
+ * Splits `input` along `dim` into views: chunks of `splitSizeOrSections`
+ * elements (the last may be smaller), or chunks of each of the sizes in
+ * `splitSizeOrSections`, which must add up to the dimension's size.
+ */
+export function split(input: Tensor, splitSizeOrSections: number | number[], dim: number = 0): Tensor[] {
+    check(input.ndim > 0, () => "split expects at least a 1-dimensional tensor");
+    const d = canonicalizeDim(input.ndim, dim);
+    const size = input.shape[d];
+    let sizes: number[];
+    if (typeof splitSizeOrSections === "number") {
+        const splitSize = splitSizeOrSections;
+        checkIntegers("split", { splitSize });
+        check(splitSize >= 0, () => `split expects split_size be non-negative, but got split_size=${splitSize}`);
+        check(splitSize > 0 || size === 0, () => `split_size can only be 0 if dimension size is 0, but got dimension size of ${size}`);
+        const count = Math.max(1, Math.ceil(size / Math.max(1, splitSize)));
+        sizes = Array.from({ length: count }, (_, i) => Math.min(splitSize, size - i * splitSize));
+    } else {
+        sizes = splitSizeOrSections;
+        check(
+            sizes.every((s) => Number.isInteger(s) && s >= 0) && sizes.reduce((a, b) => a + b, 0) === size,
+            () => `split_with_sizes expects split_sizes to sum exactly to ${size} (input tensor's size at dimension ${d}), but got split_sizes=[${sizes}]`
+        );
+    }
+    let start = 0;
+    return sizes.map((length) => {
+        const part = narrow(input, d, start, length);
+        start += length;
+        return part;
+    });
+}
+
+/**
+ * Splits `input` along `dim` into at most `chunks` views of equal size,
+ * except that the last may be smaller.
+ */
+export function chunk(input: Tensor, chunks: number, dim: number = 0): Tensor[] {
+    check(input.ndim > 0, () => "chunk expects at least a 1-dimensional tensor");
+    checkIntegers("chunk", { chunks });
+    check(chunks > 0, () => `chunk expects \`chunks\` to be greater than 0, got: ${chunks}`);
+    const d = canonicalizeDim(input.ndim, dim);
+    const size = input.shape[d];
+    if (size === 0) {
+        return split(input, Array(chunks).fill(0), d);
+    }
+    return split(input, Math.ceil(size / chunks), d);
+}
+
+/**
+ * Splits `input` along `dim` into views: `indicesOrSections` sections of
+ * sizes that differ by at most one, the larger first; or the slices
+ * between each of the indices in `indicesOrSections`, which are clamped
+ * like Python slice bounds.
+ */
+export function tensorSplit(input: Tensor, indicesOrSections: number | number[], dim: number = 0): Tensor[] {
+    check(input.ndim > 0, () => "tensor_split expected at least a 1-dimensional tensor, but got a tensor with 0 dims");
+    const d = canonicalizeDim(input.ndim, dim);
+    const size = input.shape[d];
+    if (typeof indicesOrSections === "number") {
+        const sections = indicesOrSections;
+        checkIntegers("tensorSplit", { sections });
+        check(sections > 0, () => `number of sections must be larger than 0, got ${sections}`);
+        const minSize = Math.floor(size / sections);
+        const extra = size % sections;
+        return split(input, Array.from({ length: sections }, (_, i) => minSize + (i < extra ? 1 : 0)), d);
+    }
+    const bounds = [null, ...indicesOrSections, null];
+    return bounds.slice(1).map((end, i) => slice(input, d, bounds[i], end));
+}
+
+/** The views of each element of `dim`, with `dim` removed. */
+export function unbind(input: Tensor, dim: number = 0): Tensor[] {
+    check(input.ndim > 0, () => "Dimension specified as 0 but tensor has no dimensions");
+    const d = canonicalizeDim(input.ndim, dim);
+    return Array.from({ length: input.shape[d] }, (_, i) => select(input, d, i));
+}
+
+/**
+ * The view of the diagonal of `input` with respect to `dim1` and `dim2`,
+ * `offset` above the main diagonal (below if negative), appended as the
+ * last dimension. Shares `input`'s storage.
+ */
+export function diagonal(input: Tensor, offset: number = 0, dim1: number = 0, dim2: number = 1): Tensor {
+    check(input.ndim >= 2, () => `diagonal expects a tensor with at least 2 dimensions, but got ${input.ndim}`);
+    checkIntegers("diagonal", { offset });
+    const d1 = canonicalizeDim(input.ndim, dim1);
+    const d2 = canonicalizeDim(input.ndim, dim2);
+    check(d1 !== d2, () => `diagonal dimensions cannot be identical ${dim1}, ${dim2}`);
+    return selection(input, (view) => diagonalView(view, offset, d1, d2));
+}
+
+/**
+ * A view of `input`'s storage with any `size`, `stride` and
+ * `storageOffset` (by default `input`'s). It must stay within the elements
+ * that the tensor owning the storage addresses (see `viewableStorageSize`).
+ * The gradient is supported for contiguous inputs and results within the
+ * input that do not address an element twice.
+ */
+export function asStrided(input: Tensor, size: Shape, stride: Strides, storageOffset?: number): Tensor {
+    const offset = storageOffset ?? input.storageOffset;
+    check(size.length === stride.length, () => `mismatch in length of strides and shape`);
+    check(
+        [offset, ...size, ...stride].every((x) => Number.isInteger(x) && x >= 0),
+        () => `asStrided: size, stride and storage offset must be non-negative integers, got [${size}], [${stride}] and ${offset}`
+    );
+    const view = { shape: size.slice(), strides: stride.slice(), storageOffset: offset };
+    const extent = stridedViewExtent(view);
+    const storageSize = viewableStorageSize(input.node);
+    check(
+        extent === null || extent[1] < storageSize,
+        () => `asStrided: size [${size}], stride [${stride}] and storage offset ${offset} address element ${extent![1]}, out of bounds for storage of ${storageSize} elements`
+    );
+    const relative = (v: StridedView): StridedView => ({ ...view, storageOffset: v.storageOffset + offset - input.storageOffset });
+    if (shouldCreateGradient(input)) {
+        check(
+            stridedShapeIsContiguous(input) && stridedShapeIsNonOverlapping(view),
+            () => "asStrided: the gradient is only supported for contiguous inputs and results that do not address an element twice"
+        );
+        check(
+            extent === null || (extent[0] >= input.storageOffset && extent[1] < input.storageOffset + input.numel()),
+            () => "asStrided: the gradient is only supported for results within the input"
+        );
+    }
+    return input.withView(view, selectionBackward(relative));
+}
+
+/** Canonicalizes an index into dimension `dim` of `shape`, which may be negative to count from the end. */
+function canonicalIndex(shape: Shape, dim: number, index: number): number {
+    const size = shape[dim];
+    check(index >= -size && index < size, () => `index ${index} is out of bounds for dimension ${dim} with size ${size}`);
+    return index < 0 ? index + size : index;
+}
+
+/** The start and length of the Python slice `start:end:step` of a dimension of `size`. */
+function sliceRange(size: number, start: number | null, end: number | null, step: number): [number, number] {
+    checkIntegers("slice", { start: start ?? 0, end: end ?? 0, step });
+    check(step > 0, () => "slice step must be positive");
+    let s = start ?? 0;
+    let e = end ?? size;
+    s = Math.min(Math.max(s < 0 ? s + size : s, 0), size);
+    e = Math.min(Math.max(e < 0 ? e + size : e, s), size);
+    return [s, Math.ceil((e - s) / step)];
+}
+
+/** Parses a Python slice such as `"1:-1"` or `"::2"` into its bounds and step. */
+function parseSlice(text: string): [number | null, number | null, number] {
+    const match = /^\s*(-?\d+)?\s*:\s*(-?\d+)?\s*(?::\s*(-?\d+)?\s*)?$/.exec(text);
+    if (match === null) {
+        throw new Error(`Invalid index "${text}": expected an integer, a slice such as "1:3" or "::2", "..." or null`);
+    }
+    const parse = (part: string | undefined) => (part === undefined ? null : parseInt(part, 10));
+    return [parse(match[1]), parse(match[2]), parse(match[3]) ?? 1];
 }
 
 /**

@@ -10,6 +10,12 @@ const internalOps: OpSpec[] = [
         type: "unary",
         forward: "output = input",
     },
+    // In place, writes `other` (a broadcast tensor, or a scalar) into `input`: `copy_` and `fill_`.
+    {
+        name: "assign",
+        type: "binary",
+        forward: "output = other",
+    },
 ];
 
 export const kernels: { [name: string]: KernelSpec } = {};

@@ -13,6 +13,119 @@ export interface StridedShape {
     strides: Strides;
 }
 
+/**
+ * A strided view of storage, as in PyTorch: the element at index `i` is
+ * stored `storageOffset + Σ i[d] * strides[d]` elements from the start of
+ * the storage. Views share storage, so slicing only changes the geometry.
+ */
+export interface StridedView extends StridedShape {
+    storageOffset: number;
+}
+
+/**
+ * The first and last storage elements that `view` addresses, or null if it
+ * has no elements.
+ */
+export function stridedViewExtent(view: StridedView): [number, number] | null {
+    let first = view.storageOffset;
+    let last = view.storageOffset;
+    for (let dim = 0; dim < view.shape.length; dim++) {
+        if (view.shape[dim] === 0) {
+            return null;
+        }
+        const span = (view.shape[dim] - 1) * view.strides[dim];
+        if (span < 0) {
+            first += span;
+        } else {
+            last += span;
+        }
+    }
+    return [first, last];
+}
+
+/**
+ * The view of `length` elements of `dim` from `start`. Arguments must be
+ * canonical: `0 <= start <= start + length <= view.shape[dim]`.
+ */
+export function narrowView(view: StridedView, dim: number, start: number, length: number): StridedView {
+    return sliceView(view, dim, start, length, 1);
+}
+
+/** The view of every `step`th of `length` elements of `dim` from `start`. Arguments must be canonical. */
+export function sliceView(view: StridedView, dim: number, start: number, length: number, step: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape[dim] = length;
+    strides[dim] *= step;
+    return { shape, strides, storageOffset: view.storageOffset + start * view.strides[dim] };
+}
+
+/** The view of element `index` of `dim`, which is removed. Arguments must be canonical. */
+export function selectView(view: StridedView, dim: number, index: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape.splice(dim, 1);
+    strides.splice(dim, 1);
+    return { shape, strides, storageOffset: view.storageOffset + index * view.strides[dim] };
+}
+
+/** The view with a new size-1 dimension at `dim`, which must be in `[0, rank]`. */
+export function unsqueezeView(view: StridedView, dim: number): StridedView {
+    const shape = view.shape.slice();
+    const strides = view.strides.slice();
+    shape.splice(dim, 0, 1);
+    strides.splice(dim, 0, dim < view.shape.length ? view.shape[dim] * view.strides[dim] : 1);
+    return { shape, strides, storageOffset: view.storageOffset };
+}
+
+/**
+ * True if no two indices of the shape address the same element: ordered by
+ * stride, each dimension steps past everything the dimensions inside it span.
+ */
+export function stridedShapeIsNonOverlapping(stridedShape: StridedShape): boolean {
+    const { shape, strides } = stridedShape;
+    if (shape.some((size) => size === 0)) {
+        return true;
+    }
+    const dims = shape.map((_, dim) => dim).filter((dim) => shape[dim] > 1);
+    dims.sort((a, b) => strides[a] - strides[b]);
+    let span = 0;
+    for (const dim of dims) {
+        if (strides[dim] <= span) {
+            return false;
+        }
+        span += (shape[dim] - 1) * strides[dim];
+    }
+    return true;
+}
+
+/**
+ * The view of the diagonal of the `dim1`, `dim2` planes, `offset` above the
+ * main diagonal, as a new last dimension; both dimensions are removed.
+ * Dimensions must be canonical and distinct.
+ */
+export function diagonalView(view: StridedView, offset: number, dim1: number, dim2: number): StridedView {
+    const size1 = view.shape[dim1];
+    const size2 = view.shape[dim2];
+    const length = Math.max(0, offset >= 0 ? Math.min(size1, size2 - offset) : Math.min(size1 + offset, size2));
+    let storageOffset = view.storageOffset;
+    // As in PyTorch, an empty diagonal stays at the start of its input.
+    if (length > 0) {
+        storageOffset += offset >= 0 ? offset * view.strides[dim2] : -offset * view.strides[dim1];
+    }
+    const shape: Shape = [];
+    const strides: Strides = [];
+    for (let dim = 0; dim < view.shape.length; dim++) {
+        if (dim !== dim1 && dim !== dim2) {
+            shape.push(view.shape[dim]);
+            strides.push(view.strides[dim]);
+        }
+    }
+    shape.push(length);
+    strides.push(view.strides[dim1] + view.strides[dim2]);
+    return { shape, strides, storageOffset };
+}
+
 export function computeViewStrides(input: StridedShape, shape: Shape): Strides | null {
     if (shapeSize(input.shape) !== shapeSize(shape)) {
         return null;

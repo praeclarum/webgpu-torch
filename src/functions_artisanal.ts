@@ -2,13 +2,15 @@ import {
     AutoFunction,
     FunctionInput,
     GradientContext,
+    GradientFunction,
     GradientFunctionOutput,
 } from "./autograd";
-import { matmul, transpose } from "./ops_artisanal";
-import { Shape, computeViewStrides, defaultStrides } from "./shape";
+import { matmul, narrow, transpose } from "./ops_artisanal";
+import { Shape, StridedView, computeViewStrides, defaultStrides } from "./shape";
 import { elementwise } from "./dispatch_elementwise";
 import { matmul as dispatchMatmul } from "./dispatch_matmul";
 import { sumTo } from "./dispatch_reduce";
+import { empty, zeros } from "./factories";
 import type { Tensor } from "./tensor";
 
 export function viewBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
@@ -27,6 +29,75 @@ export function transposeBackward(ctx: GradientContext, gradient: Tensor): Tenso
 
 export function expandBackward(ctx: GradientContext, gradient: Tensor): Tensor[] {
     return [sumTo(gradient, ctx.inputShape)];
+}
+
+/**
+ * The backward of a view that keeps some of its input's elements, such as
+ * `narrow`, `select` or `diagonal`, where `select` computes the view's
+ * geometry from its input's: the gradient is copied into zeros of the
+ * input's shape through the same view, and is zero elsewhere.
+ */
+export function selectionBackward(select: (input: StridedView) => StridedView): GradientFunction {
+    return (ctx, gradient) => {
+        const inputGrad = zeros(ctx.inputShape, gradient.dtype, gradient.device);
+        inputGrad.withView(select(inputGrad), viewBackward).copy_(gradient);
+        return [inputGrad];
+    };
+}
+
+/**
+ * Concatenates tensors along a dimension by copying each into its slice of
+ * the output. The gradient of each input is its slice of the output's
+ * gradient, a view. Inputs are `[dim, ...tensors]`, already validated, with
+ * a canonical `dim`; 1D empty tensors are skipped, as in PyTorch.
+ */
+export class CatFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [dim, ...tensors] = inputs as [number, ...Tensor[]];
+        const nonEmpty = tensors.filter((t) => !isSkippedByCat(t));
+        const parts = nonEmpty.length > 0 ? nonEmpty : tensors.slice(0, 1);
+        const shape = parts[0].shape.slice();
+        shape[dim] = parts.reduce((size, t) => size + t.shape[dim], 0);
+        const output = empty(shape, parts[0].dtype, parts[0].device);
+        let start = 0;
+        for (const part of parts) {
+            narrow(output, dim, start, part.shape[dim]).copy_(part);
+            start += part.shape[dim];
+        }
+        return output;
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [dim, ...tensors] = inputs as [number, ...Tensor[]];
+        ctx.dim = dim;
+        ctx.shapes = tensors.map((t) => t.shape);
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const dim: number = ctx.dim;
+        const shapes: Shape[] = ctx.shapes;
+        let start = 0;
+        const grads = shapes.map((shape, i) => {
+            if (!ctx.needsInputGradient[i + 1]) {
+                start += isShapeSkippedByCat(shape) ? 0 : shape[dim];
+                return null;
+            }
+            if (isShapeSkippedByCat(shape)) {
+                return zeros(shape, outputGrad.dtype, outputGrad.device);
+            }
+            const grad = narrow(outputGrad, dim, start, shape[dim]);
+            start += shape[dim];
+            return grad;
+        });
+        return [null, ...grads];
+    }
+}
+
+/** PyTorch's `cat` ignores 1D tensors with no elements, whatever the other shapes. */
+export function isSkippedByCat(t: Tensor): boolean {
+    return isShapeSkippedByCat(t.shape);
+}
+
+function isShapeSkippedByCat(shape: Shape): boolean {
+    return shape.length === 1 && shape[0] === 0;
 }
 
 export class GatherFunction extends AutoFunction {

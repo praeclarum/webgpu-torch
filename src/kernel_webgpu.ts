@@ -206,7 +206,7 @@ export class KernelWebGPU extends Kernel {
     }
     private getParamsBuffer(paramValues: number[]): GPUBuffer {
         return this.paramsBufferCache.get(paramValues.join(","), () =>
-            getParamsData(this.spec.parameters, paramValues)
+            getParamsData(this.parameters, paramValues)
         );
     }
     private getFoldedParamsBuffer(paramValues: number[]): GPUBuffer {

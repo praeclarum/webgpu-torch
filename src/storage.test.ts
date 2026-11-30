@@ -1,16 +1,32 @@
-import { BufferHeap, HeapBuffer, flatDataToArray } from "./storage";
+import { BufferHeap, HeapBuffer, flatDataToArray, stridedDataToFlat } from "./storage";
 
 test("array readback honors innermost view strides", () => {
     const data = new Float32Array([1, 2, 3, 4, 5, 6]);
-    expect(flatDataToArray(data, [2, 3], [1, 2])).toEqual([[1, 3, 5], [2, 4, 6]]);
-    expect(flatDataToArray(data, [2, 3], [1, 0])).toEqual([[1, 1, 1], [2, 2, 2]]);
-    expect(flatDataToArray(data, [2], [1])).toEqual([1, 2]);
+    expect(flatDataToArray(data, { shape: [2, 3], strides: [1, 2], storageOffset: 0 })).toEqual([[1, 3, 5], [2, 4, 6]]);
+    expect(flatDataToArray(data, { shape: [2, 3], strides: [1, 0], storageOffset: 0 })).toEqual([[1, 1, 1], [2, 2, 2]]);
+    expect(flatDataToArray(data, { shape: [2], strides: [1], storageOffset: 0 })).toEqual([1, 2]);
 });
 
 test("flat data conversion rejects out-of-bounds logical elements", () => {
     const data = new Float32Array([1, 2, 3]);
-    expect(() => flatDataToArray(data, [4], [1])).toThrow();
-    expect(() => flatDataToArray(data, [2], [3])).toThrow();
+    expect(() => flatDataToArray(data, { shape: [4], strides: [1], storageOffset: 0 })).toThrow();
+    expect(() => flatDataToArray(data, { shape: [2], strides: [3], storageOffset: 0 })).toThrow();
+    expect(() => flatDataToArray(data, { shape: [2], strides: [1], storageOffset: 2 })).toThrow();
+});
+
+test("array readback starts at the storage offset", () => {
+    const data = new Float32Array([1, 2, 3, 4, 5, 6]);
+    expect(flatDataToArray(data, { shape: [2, 2], strides: [3, 1], storageOffset: 1 })).toEqual([[2, 3], [5, 6]]);
+    expect(flatDataToArray(data, { shape: [], strides: [], storageOffset: 4 })).toBe(5);
+});
+
+test("strided data flattens in row-major order", () => {
+    const data = new Float32Array([1, 2, 3, 4, 5, 6]);
+    const contiguous = stridedDataToFlat(data, { shape: [2, 2], strides: [2, 1], storageOffset: 2 });
+    expect(Array.from(contiguous)).toEqual([3, 4, 5, 6]);
+    expect(contiguous.buffer).toBe(data.buffer);
+    expect(Array.from(stridedDataToFlat(data, { shape: [2, 2], strides: [1, 3], storageOffset: 1 }))).toEqual([2, 5, 3, 6]);
+    expect(Array.from(stridedDataToFlat(data, { shape: [3, 2], strides: [0, 2], storageOffset: 1 }))).toEqual([2, 4, 2, 4, 2, 4]);
 });
 
 test("buffer heap retains buffer", () => {

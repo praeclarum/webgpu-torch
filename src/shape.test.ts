@@ -1,4 +1,16 @@
-import { Shape, Shapeish, broadcastShape, elementwiseLayout, getShape, reductionLayout, shapeSize, stridedShapeIsDense } from "./shape";
+import {
+    Shape,
+    Shapeish,
+    broadcastShape,
+    diagonalView,
+    elementwiseLayout,
+    getShape,
+    reductionLayout,
+    shapeSize,
+    stridedShapeIsDense,
+    stridedShapeIsNonOverlapping,
+    stridedViewExtent,
+} from "./shape";
 
 test("number to shape", () => {
     expect(getShape(1)).toEqual([1]);
@@ -106,4 +118,25 @@ test("dense layouts are permutations of contiguous storage", () => {
     expect(stridedShapeIsDense({ shape: [0, 3], strides: [1, 5] })).toBe(true);
     expect(stridedShapeIsDense({ shape: [3, 2], strides: [4, 2] })).toBe(false);
     expect(stridedShapeIsDense({ shape: [2, 3], strides: [0, 1] })).toBe(false);
+});
+
+test("stridedViewExtent spans the first to the last element addressed", () => {
+    expect(stridedViewExtent({ shape: [2, 3], strides: [5, 1], storageOffset: 4 })).toEqual([4, 11]);
+    expect(stridedViewExtent({ shape: [3, 2], strides: [0, 2], storageOffset: 1 })).toEqual([1, 3]);
+    expect(stridedViewExtent({ shape: [2, 0], strides: [5, 1], storageOffset: 4 })).toBeNull();
+    expect(stridedViewExtent({ shape: [], strides: [], storageOffset: 7 })).toEqual([7, 7]);
+});
+
+test("stridedShapeIsNonOverlapping detects elements addressed twice", () => {
+    expect(stridedShapeIsNonOverlapping({ shape: [2, 3], strides: [1, 2] })).toBe(true);
+    expect(stridedShapeIsNonOverlapping({ shape: [2, 2], strides: [5, 2] })).toBe(true);
+    expect(stridedShapeIsNonOverlapping({ shape: [2, 3], strides: [0, 1] })).toBe(false);
+    expect(stridedShapeIsNonOverlapping({ shape: [3, 3], strides: [1, 2] })).toBe(false);
+    expect(stridedShapeIsNonOverlapping({ shape: [1, 3], strides: [0, 1] })).toBe(true);
+});
+
+test("diagonalView of an empty diagonal stays at its input's offset", () => {
+    const view = { shape: [2, 3], strides: [3, 1], storageOffset: 5 };
+    expect(diagonalView(view, 3, 0, 1)).toEqual({ shape: [0], strides: [4], storageOffset: 5 });
+    expect(diagonalView(view, -1, 0, 1)).toEqual({ shape: [1], strides: [4], storageOffset: 8 });
 });

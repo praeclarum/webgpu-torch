@@ -86,7 +86,8 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 - `_scalar` takes `other` as an `f32` parameter instead of a buffer.
 - `_strided{R}` takes the rank-R merged shape (`shape1..shape{R-1}`; dimension 0 is implied by `size`) and a stride per dimension for each operand (`inputStride{d}`, `otherStride{d}`, `outputGradStride{d}`). Broadcast dimensions have stride `0`. The output is always contiguous, except in-place, which writes through the input's strides.
 - `_grad` of a binary op writes full-size (broadcast-shape) gradients for both operands; dispatch reduces them with `sumTo`.
-- `kernels_opgen.ts` also registers internal elementwise ops that are not public API, such as `copy` (a strided-to-contiguous copy).
+- Every operand and output is indexed from its binding offset (see [Kernels](#kernels)), so offset views need no extra variant: a contiguous slice such as `x.narrow(0, 2, n)` runs the contiguous kernel.
+- `kernels_opgen.ts` also registers internal elementwise ops that are not public API: `copy` (a strided-to-contiguous copy) and `assign` (`output = other`, whose in-place forms are `copy_` and `fill_`).
 - A reduction combines any set of dims in one pass. `x_k{K}_r{R}` may split each output across workgroup chunks; `x_partials` then combines the chunks with `combineOp` and applies `reduce`. `_grad` is elementwise over the input with `output` and `outputGrad` broadcast along the reduced dims.
 
 ### Rank limit and stride variants
@@ -104,7 +105,7 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 
 The baseline above is for elementwise kernels. Reductions over a dimension, matmul, convolution, pooling, normalization, attention, gather and scatter define their own parameters from what the op means, such as batch, channels, spatial sizes, kernel size, stride, padding and dilation.
 
-- **Never require contiguous input.** Take a stride for every dimension of every operand, and read views (transposed, sliced, permuted, broadcast) in place without a copy.
+- **Never require contiguous input.** Take a stride for every dimension of every operand, index every binding from its storage offset, and read views (transposed, sliced, permuted, broadcast) in place without a copy.
 - Specialize freely where it pays off, but never by restricting inputs; a general strided path must still exist: tile for shared memory, vectorize loads, and bake layout facts known at dispatch (for example "innermost stride is 1") into `config` so the compiler drops dead index math.
 - Design for the hard cases, not just the textbook one: depthwise and grouped convolution, 1×1 and strided convolution, batched and transposed matmul, and reductions over a non-innermost dimension. Many of these are bound by memory bandwidth, so access patterns matter more than arithmetic.
 - Back performance claims with benchmarks on a real GPU (`web/benchmarks/`).
@@ -115,6 +116,7 @@ A `KernelSpec` describes one compute shader:
 
 - **`config`** values are substituted into the shader text as `$$name$$` and form the kernel cache key. Each distinct config compiles a separate pipeline, cached per device. Use config for things that change the shader's shape (dtype, workgroup size, which dimension).
 - **`parameters`** are runtime `u32`/`f32` values passed in a struct and read as `parameters.name`. Use parameters for sizes, strides and scalars so that one compiled pipeline serves all tensor shapes.
+- **Binding offsets.** Every input and output binding `b` also gets a `u32` parameter `bOffset` (`bindingOffsetParameter`), appended after the spec's own parameters by `getKernelParameters`. The graph fills it with the bound tensor's storage offset (`Kernel.bindParameters`): kernel outputs start at 0, in-place destinations at their view's offset. Bodies must index every binding from it, as in `input[parameters.inputOffset + i]`; dispatch never passes offsets. Offsets are parameters rather than bind-group offsets, which must be 256-byte aligned, so they add nothing to the kernel cache key. A binding that a body indexes without reading its offset rejects views at a nonzero offset instead of reading the wrong elements; a test requires every built-in kernel to read them.
 - **`workgroupSize`, `workgroupCount`, output `size`** are expression strings evaluated against config plus parameters. This evaluator supports only `+ - * /` and function calls; results are rounded up.
 - `workgroupCount` may exceed the device's per-dimension limit (`device.workgroupMaxCount`, read from the device; lower it in tests to force this). Such grids are folded into several 1-D dispatches by a shader variant that recovers the logical `global_id`, so bodies never deal with the limit (`foldWorkgroupCounts` in `kernel.ts`).
 - **`shader`** is only the body of `main`. The struct, bindings (inputs, then outputs, then `parameters`) and entry point are generated. `global_id` and `local_id` are declared only if the body mentions them.
@@ -131,13 +133,19 @@ The CPU device does not have separate kernels. `getKernelJavaScriptCode` (`kerne
 
 ## Tensors, views and lazy execution
 
-- A `Tensor` is a handle to a `GraphNodeOutputRef` plus `shape`, `strides`, `dtype` and `device`. It does not own a buffer directly.
+- A `Tensor` is a handle to a `GraphNodeOutputRef` plus `shape`, `strides`, `storageOffset`, `dtype` and `device`. It does not own a buffer directly.
 - Shapes are host-side `number[]`, never tensors; dispatch must never need a GPU readback to learn a size. ONNX shape subgraphs (`Shape`, `Gather`, `Concat`, ...) are evaluated on the host in `nn_onnx.ts`. Decode int64 exactly (`BigInt`); values must be safe integers or saturate where the op clamps anyway, never silently clipped or rounded.
 - Kernels currently compute in float32 only. Integer tensors may be stored, but ops on unsupported dtypes must throw rather than reinterpret bytes.
 - `runKernel` does not execute anything. It creates a `KernelNode`. Work happens when storage is needed: `tensor.storage`, `toArrayAsync()`, or `eager()`.
 - Execution (`run` in `graph.ts`) topologically sorts the pending subgraph, finds each node's last read in one backward pass, and recycles temporary buffers between nodes of equal byte size. Only requested outputs and nodes referenced more than once keep their storage.
-- Views (`reshape`, `view`, `squeeze`, `unsqueeze`, `t`, `expand`, `flatten`) go through `Tensor.withShape`, which creates a `ViewNode` sharing the input's storage. A view is described by shape and strides alone. Any kernel receiving a tensor must therefore honour its strides.
-- **In-place ops** (`runKernelInplace`) behave in one of two ways. If nothing else references the tensor's node, the `x_` kernel runs immediately on the existing buffer. Otherwise the op is rewritten as the out-of-place kernel `x` and the tensor is re-pointed at the new node, so tensors computed earlier from the old value stay correct. An op with an in-place form must therefore have matching `x` and `x_` kernels taking the same parameters.
+- Views go through `Tensor.withView`, which creates a `ViewNode` sharing the input's storage. A view is described by a `StridedView` alone: shape, strides and storage offset, as in PyTorch. Any kernel receiving a tensor must therefore honour its strides and offset.
+  - Views that keep every element (`reshape`, `view`, `squeeze`, `unsqueeze`, `t`, `transpose`, `expand`, `flatten`) use `withShape`.
+  - Slicing views (`narrow`, `select`, `slice`, `index`, `split`, `chunk`, `unbind`, `tensorSplit`, `diagonal`, `asStrided`) compute their geometry with a pure function in `shape.ts` (`narrowView`, `selectView`, ...). Their gradient is `selectionBackward`: the same view of a zero tensor, written with `copy_`. A new slicing op needs only a geometry function.
+  - JavaScript has no `x[a:b]` syntax, so `index` takes Python-style entries: `x.index("...", ":2")` is `x[..., :2]`, and `cache.index(":", ":", pos).copy_(k)` writes a KV cache in place.
+- **In-place ops** (`runKernelInplace`) run now and always write the tensor's storage, so the base and every view of it see the write, as in PyTorch. `writeInPlace` (`graph.ts`) first runs every kernel that reads the storage and has not run yet, so lazy results created before the write keep the old values. Pending readers are held weakly; unreachable ones are skipped.
+  - Storage identity is the output that owns it (`GraphNodeOutputRef.storageRoot`); views and `detach()` alias storage through a `ViewNode`, so readers and writes are tracked through every alias. Keeping a view keeps its root's storage.
+  - Each storage root counts its writes (`version`). A kernel that ran without keeping its result throws if it must run again after an input was written, rather than computing from the new values.
+  - `runKernelInplace` rejects operands that share the destination's storage: WebGPU forbids binding a buffer range for writing and reading in one dispatch, and an overlapping operand would read elements already written. `elementwiseInplace` copies such an operand compactly first.
 - In-place ops on a tensor that requires grad throw while grad mode is enabled. Optimizers and initializers wrap their updates in `noGrad`.
 
 ## Autograd
@@ -191,7 +199,7 @@ For hand-written tests of artisanal ops, take expected values from PyTorch rathe
 
 **An op that does not fit the table:**
 
-1. Add a `KernelSpec` (and any specialized variants) to `kernels_artisanal.ts`.
+1. Add a `KernelSpec` (and any specialized variants) to `kernels_artisanal.ts`, indexing every binding from `parameters.{binding}Offset`.
 2. Add its selection rule to the matching `dispatch_*.ts` family, reusing an existing entry point where one fits.
 3. Add an `AutoFunction` to `functions_artisanal.ts` that calls dispatch.
 4. Add the public function to `ops_artisanal.ts`, with the `shouldCreateGradient` branch.

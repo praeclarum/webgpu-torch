@@ -7,7 +7,15 @@ import {
     dtypedBufferToTypedArray,
     isFloat16Array,
 } from "./dtype";
-import { Shape, Strides, defaultStrides, shapeSize } from "./shape";
+import {
+    Shape,
+    StridedView,
+    Strides,
+    defaultStrides,
+    shapeSize,
+    stridedShapeIsContiguous,
+    stridedViewExtent,
+} from "./shape";
 
 export type TensorArrayData = Array<number | TensorArrayData>;
 
@@ -288,25 +296,19 @@ export function newTypedArrayFromArray(
     return { storage, shape, strides };
 }
 
-export function flatDataToArray(data: ATypedArray, shape: Shape, strides: Strides): TensorArrayData | number {
-    const rank = shape.length;
-    if (rank == 0) {
-        return data[0];
+/** The elements of the strided `view` of `data` as nested arrays, or a number for a scalar. */
+export function flatDataToArray(data: ATypedArray, view: StridedView): TensorArrayData | number {
+    const { shape, strides, storageOffset } = view;
+    checkViewInBounds(data, view);
+    if (shape.length === 0) {
+        return data[storageOffset];
     }
-    const index: number[] = [];
-    return readArray(index);
+    return readArray(0, storageOffset);
 
-    function readArray(index: number[]): TensorArrayData {
-        const dim = index.length;
-
-        if (dim == shape.length - 1) {
-            const offset = calculateOffset(index);
-            const length = shape[dim];
-            const stride = strides[dim];
-            const lastOffset = offset + (length - 1) * stride;
-            if (length > 0 && (offset < 0 || offset >= data.length || lastOffset < 0 || lastOffset >= data.length)) {
-                throw new Error(`Failed to get sub array for index [${index}] (tensor shape [${shape}] and strides [${strides}]) at offset ${offset} with length ${length} from buffer of length ${data.length}`);
-            }
+    function readArray(dim: number, offset: number): TensorArrayData {
+        const length = shape[dim];
+        const stride = strides[dim];
+        if (dim === shape.length - 1) {
             if (stride === 1) {
                 return Array.from(data.subarray(offset, offset + length));
             }
@@ -315,23 +317,49 @@ export function flatDataToArray(data: ATypedArray, shape: Shape, strides: Stride
                 result.push(data[offset + i * stride]);
             }
             return result;
-        } else {
-            const result: TensorArrayData = [];
-            for (let i = 0; i < shape[dim]; i++) {
-                index.push(i);
-                result.push(readArray(index));
-                index.pop();
+        }
+        const result: TensorArrayData = [];
+        for (let i = 0; i < length; i++) {
+            result.push(readArray(dim + 1, offset + i * stride));
+        }
+        return result;
+    }
+}
+
+/**
+ * The elements of the strided `view` of `data` in row-major order. A
+ * contiguous view is returned as a subarray, without copying.
+ */
+export function stridedDataToFlat(data: ATypedArray, view: StridedView): ATypedArray {
+    checkViewInBounds(data, view);
+    const size = shapeSize(view.shape);
+    if (stridedShapeIsContiguous(view)) {
+        return data.subarray(view.storageOffset, view.storageOffset + size);
+    }
+    const result = new (data.constructor as new (length: number) => ATypedArray)(size);
+    const { shape, strides } = view;
+    const index = new Array(shape.length).fill(0);
+    let offset = view.storageOffset;
+    for (let i = 0; i < size; i++) {
+        result[i] = data[offset];
+        for (let dim = shape.length - 1; dim >= 0; dim--) {
+            offset += strides[dim];
+            if (++index[dim] < shape[dim]) {
+                break;
             }
-            return result;
+            offset -= shape[dim] * strides[dim];
+            index[dim] = 0;
         }
     }
+    return result;
+}
 
-    function calculateOffset(index: number[]): number {
-        let offset = 0;
-        for (let i = 0; i < index.length; i++) {
-            offset += index[i] * strides[i];
-        }
-        return offset;
+function checkViewInBounds(data: ATypedArray, view: StridedView): void {
+    const extent = stridedViewExtent(view);
+    if (extent !== null && (extent[0] < 0 || extent[1] >= data.length)) {
+        throw new Error(
+            `View of shape [${view.shape}], strides [${view.strides}] and storage offset ${view.storageOffset} addresses elements ${extent[0]} to ${extent[1]} of a buffer of length ${data.length}`
+        );
     }
 }
 
