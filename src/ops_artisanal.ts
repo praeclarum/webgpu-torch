@@ -324,6 +324,22 @@ export function mm(input: Tensor, other: Tensor): Tensor {
     return matmulUnfolded(input, other);
 }
 
+/** Batched matrix product of 3D tensors with matching batch sizes. */
+export function bmm(input: Tensor, other: Tensor): Tensor {
+    if (input.ndim !== 3) {
+        throw new Error("batch1 must be a 3D tensor");
+    }
+    if (other.ndim !== 3) {
+        throw new Error("batch2 must be a 3D tensor");
+    }
+    if (input.shape[0] !== other.shape[0] || input.shape[2] !== other.shape[1]) {
+        throw new Error(
+            `Expected size for first two dimensions of batch2 tensor to be: [${input.shape[0]}, ${input.shape[2]}] but got: [${other.shape[0]}, ${other.shape[1]}].`
+        );
+    }
+    return matmulUnfolded(input, other);
+}
+
 export function numel(input: Tensor): number {
     return shapeSize(input.shape);
 }

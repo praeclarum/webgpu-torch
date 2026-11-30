@@ -29,7 +29,7 @@ The heuristic was only benchmarked on Apple silicon. Change it based on benchmar
 
 ## Matmul
 
-`matmulLayout` (`shape.ts`) gives `m`, `n`, `k`, each operand's strides over its matrix dims, and the broadcast batch shape, merged like elementwise dims; B merged batch dims select `_b{B}`. A 1D operand is a matrix with a stride-0 dim. Then:
+`matmulLayout` (`shape.ts`) gives `m`, `n`, `k`, each operand's strides over its matrix dims, and the broadcast batch shape, merged like elementwise dims; B merged batch dims select `_b{B}`. A 1D operand is a matrix with a stride-0 dim. `matmul` broadcasts batch dims; `bmm` is the strict 3D API and requires matching batch sizes. Both use the same kernels. Then:
 
 - **`mv_b{B}`** when `n` or `m` is 1, with the matrix operand transposed for the latter. It is laid out like a reduction over `k` and planned by `planReduction`, partials included.
 - **`mm{T}_b{B}`** otherwise: a register-tiled GEMM computing a T×T output tile per workgroup. T is the largest of 64, 32 and 16 that still gives at least 32 workgroups. `aKFast`/`bNFast` config bakes in which dim of each operand is contiguous, so shared-memory loads coalesce for transposed operands too.

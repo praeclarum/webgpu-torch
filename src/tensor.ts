@@ -456,6 +456,9 @@ export class Tensor extends TensorBase {
     matmul(other: Tensor): Tensor {
         return aops.matmul(this, other);
     }
+    bmm(other: Tensor): Tensor {
+        return aops.bmm(this, other);
+    }
     mm(other: Tensor): Tensor {
         return aops.mm(this, other);
     }
