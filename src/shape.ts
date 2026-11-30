@@ -173,8 +173,25 @@ export function elementwiseLayout(shape: Shape, operands: StridedShape[]): Eleme
     if (contiguous || size === 0) {
         return { shape, strides: [], size, contiguous: true };
     }
-    // Walk from the innermost dimension, merging each dimension into the
-    // one inside it when every operand steps over it seamlessly.
+    const [mergedShape, mergedStrides] = mergeBroadcastDims(shape, operands);
+    if (mergedShape.length > maxRank) {
+        throw new Error(
+            `Elementwise operations support at most ${maxRank} dimensions; [${shape}] has ${mergedShape.length} that cannot be merged`
+        );
+    }
+    contiguous = mergedShape.length === 0 ||
+        (mergedShape.length === 1 && mergedStrides.every((s) => s[0] === 1));
+    return { shape: mergedShape, strides: mergedStrides, size, contiguous };
+}
+
+/**
+ * Drops the size-1 dimensions of `shape` and merges each dimension into the
+ * one inside it when every operand steps over both seamlessly. Operands
+ * broadcast to `shape`.
+ * @returns the merged shape, outermost first, and each operand's strides over it
+ */
+function mergeBroadcastDims(shape: Shape, operands: StridedShape[]): [Shape, Strides[]] {
+    const rank = shape.length;
     const mergedShape: number[] = [];
     const mergedStrides: number[][] = operands.map(() => []);
     for (let dim = rank - 1; dim >= 0; dim--) {
@@ -201,14 +218,7 @@ export function elementwiseLayout(shape: Shape, operands: StridedShape[]): Eleme
     for (const strides of mergedStrides) {
         strides.reverse();
     }
-    if (mergedShape.length > maxRank) {
-        throw new Error(
-            `Elementwise operations support at most ${maxRank} dimensions; [${shape}] has ${mergedShape.length} that cannot be merged`
-        );
-    }
-    contiguous = mergedShape.length === 0 ||
-        (mergedShape.length === 1 && mergedStrides.every((s) => s[0] === 1));
-    return { shape: mergedShape, strides: mergedStrides, size, contiguous };
+    return [mergedShape, mergedStrides];
 }
 
 /**
@@ -344,129 +354,75 @@ export function broadcastShapes(
     };
 }
 
-export function reshapeBatchedMatmul(tensor: StridedShape): StridedShape {
-    const inputShape = tensor.shape;
-    const inputStrides = tensor.strides;
-
-    if (inputShape.length < 3) {
-        throw new Error("Input tensor must be at least 3D");
-    }
-
-    let batchSize = 1;
-    for (let i = 0; i < inputShape.length - 2; i++) {
-        batchSize *= inputShape[i];
-    }
-
-    const newShape = [batchSize].concat(inputShape.slice(inputShape.length - 2));
-    const newStrides = [
-        inputStrides[inputStrides.length - 3],
-        inputStrides[inputStrides.length - 2],
-        inputStrides[inputStrides.length - 1],
-    ];
-
-    return {
-        shape: newShape,
-        strides: newStrides,
-    };
+/**
+ * How `a @ b` is computed, following `torch.matmul`: a 1D `a` is a row
+ * vector, a 1D `b` is a column vector, and batch dimensions broadcast.
+ * Every product is a (possibly batched) `m`×`k` by `k`×`n` matrix product
+ * written to a contiguous output.
+ */
+export interface MatmulLayout {
+    /** Shape of the result. Dimensions added to 1D operands are removed. */
+    outputShape: Shape;
+    /** Broadcast batch dimensions after dropping and merging, outermost first. Empty for one product. */
+    batchShape: Shape;
+    /** Strides of `a` and `b` over `batchShape`. Broadcast dimensions have stride 0. */
+    aBatchStrides: Strides;
+    bBatchStrides: Strides;
+    batchSize: number;
+    m: number;
+    n: number;
+    k: number;
+    /** Strides of `a` over `m` and `k`. */
+    aStrides: [number, number];
+    /** Strides of `b` over `k` and `n`. */
+    bStrides: [number, number];
 }
 
-/**
- * If the first argument is 1-dimensional,
- * a 1 is prepended to its dimension for the purpose of the batched matrix multiply and removed after.
- * If the second argument is 1-dimensional,
- * a 1 is appended to its dimension for the purpose of the batched matrix multiple and removed after.
- * The non-matrix (i.e. batch) dimensions are broadcasted (and thus must be broadcastable).
- *
- * For example,
- *
- * if input is a (j×1×n×n) tensor and other is a (k×n×n) tensor, out will be a (j×k×n×n) tensor.
- * Note that the broadcasting logic only looks at the batch dimensions when determining if the inputs are broadcastable,
- * and not the matrix dimensions.
- *
- * For example,
- *
- * if input is a (j×1×n×m) tensor and other is a (k×m×p) tensor,
- * these inputs are valid for broadcasting even though the final two dimensions (i.e. the matrix dimensions) are different.
- * out will be a (j×k×n×p) tensor.
- * @param input The first tensor to be multiplied
- * @param other The second tensor to be multiplied
- * @returns The shapes and strides of the inputs and the output
- */
-export function broadcastBatchedMatmul(
-    input: StridedShape,
-    other: StridedShape
-): {
-    output: StridedShape;
-    a: StridedShape;
-    b: StridedShape;
-} {
-    const inputShape = input.shape.slice();
-    const inputStrides = input.strides.slice();
-    const otherShape = other.shape.slice();
-    const otherStrides = other.strides.slice();
-
-    if (inputShape.length < 2 && otherShape.length < 2) {
+/** Analyzes `a @ b`. Throws if the shapes cannot be multiplied. */
+export function matmulLayout(a: StridedShape, b: StridedShape): MatmulLayout {
+    const aRank = a.shape.length;
+    const bRank = b.shape.length;
+    if (aRank === 0 || bRank === 0) {
         throw new Error(
-            `Expected at least 2D tensors for matmul broadcast, got ${inputShape} and ${otherShape}`
+            `both arguments to matmul need to be at least 1D, but they are ${aRank}D and ${bRank}D`
         );
     }
-
-    const padFront = (shape: number[], strides: number[], length: number) => {
-        while (shape.length < length) {
-            shape.unshift(1);
-            strides.unshift(0);
-        }
-    };
-
-    let squeezeOutput: number | null = null;
-    if (inputShape.length === 1) {
-        inputShape.unshift(1);
-        inputStrides.unshift(0);
-        squeezeOutput = -2;
-    } else if (otherShape.length === 1) {
-        otherShape.push(1);
-        otherStrides.push(0);
-        squeezeOutput = -1;
-    }
-
-    // Pad shapes to the same length by putting 1's in front
-    const maxLength = Math.max(inputShape.length, otherShape.length);
-    padFront(inputShape, inputStrides, maxLength);
-    padFront(otherShape, otherStrides, maxLength);
-
-    const outputShape: number[] = [];
-    for (let dim = 0; dim < inputShape.length - 2; dim++) {
-        if (inputShape[dim] === 1 || otherShape[dim] === 1) {
-            outputShape[dim] = Math.max(inputShape[dim], otherShape[dim]);
-            if (inputShape[dim] === 1) {
-                inputStrides[dim] = 0;
-            }
-            if (otherShape[dim] === 1) {
-                otherStrides[dim] = 0;
-            }
-        } else if (inputShape[dim] === otherShape[dim]) {
-            outputShape[dim] = inputShape[dim];
-        } else {
+    const m = aRank === 1 ? 1 : a.shape[aRank - 2];
+    const k = a.shape[aRank - 1];
+    const bk = bRank === 1 ? b.shape[0] : b.shape[bRank - 2];
+    const n = bRank === 1 ? 1 : b.shape[bRank - 1];
+    if (k !== bk) {
+        if (bRank === 1) {
             throw new Error(
-                "The size of tensor a (" +
-                    inputShape[dim] +
-                    ") must match the size of tensor b (" +
-                    otherShape[dim] +
-                    ") at non-singleton dimension " +
-                    dim
+                aRank === 1
+                    ? `inconsistent tensor size, expected tensor [${k}] and src [${bk}] to have the same number of elements, but got ${k} and ${bk} elements respectively`
+                    : `size mismatch, got input (${m}), mat (${m}x${k}), vec (${bk})`
             );
         }
+        throw new Error(`mat1 and mat2 shapes cannot be multiplied (${m}x${k} and ${bk}x${n})`);
     }
-    outputShape.push(inputShape[inputShape.length - 2]);
-    outputShape.push(otherShape[otherShape.length - 1]);
-    if (squeezeOutput !== null) {
-        outputShape.splice(squeezeOutput, 1);
+    const aBatch = { shape: a.shape.slice(0, -2), strides: a.strides.slice(0, -2) };
+    const bBatch = { shape: b.shape.slice(0, -2), strides: b.strides.slice(0, -2) };
+    const broadcastBatch = broadcastShape(aBatch.shape, bBatch.shape);
+    const [batchShape, [aBatchStrides, bBatchStrides]] = mergeBroadcastDims(broadcastBatch, [aBatch, bBatch]);
+    const outputShape = broadcastBatch.slice();
+    if (aRank > 1) {
+        outputShape.push(m);
     }
-
+    if (bRank > 1) {
+        outputShape.push(n);
+    }
     return {
-        output: contiguousStridedShape(outputShape),
-        a: { shape: inputShape, strides: inputStrides },
-        b: { shape: otherShape, strides: otherStrides },
+        outputShape,
+        batchShape,
+        aBatchStrides,
+        bBatchStrides,
+        batchSize: shapeSize(broadcastBatch),
+        m,
+        n,
+        k,
+        aStrides: [aRank === 1 ? 0 : a.strides[aRank - 2], a.strides[aRank - 1]],
+        bStrides: bRank === 1 ? [b.strides[0], 0] : [b.strides[bRank - 2], b.strides[bRank - 1]],
     };
 }
 

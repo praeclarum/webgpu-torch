@@ -205,7 +205,7 @@ function setDimParams(
     }
 }
 
-interface ReductionPlan {
+export interface ReductionPlan {
     /** Lanes per output; a power of 2. */
     threads: number;
     /** 1 for adjacent lanes, or the outputs per workgroup for adjacent outputs. See `getReductionKernelSpec`. */
@@ -219,7 +219,7 @@ interface ReductionPlan {
  * so that reads coalesce. Partial results are only produced when there are
  * too few outputs to fill the GPU.
  */
-function planReduction(layout: ReductionLayout): ReductionPlan {
+export function planReduction(layout: ReductionLayout): ReductionPlan {
     const { outputSize, reduceSize, keptStrides, reduceStrides } = layout;
     const innerReduceStride = reduceStrides[reduceStrides.length - 1];
     const innerKeptStride = keptStrides.length > 0 ? keptStrides[keptStrides.length - 1] : 0;

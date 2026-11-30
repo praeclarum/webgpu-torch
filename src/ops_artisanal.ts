@@ -3,10 +3,8 @@ import { Tensor } from "./tensor";
 import type { Deviceish } from "./device";
 import type { Dtype } from "./dtype";
 import {
-    broadcastBatchedMatmul,
     contiguousStridedShape,
     defaultStrides,
-    reshapeBatchedMatmul,
     shapesAreEqual,
     type Shape,
     type StridedShape,
@@ -20,7 +18,7 @@ import {
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
-import { GatherFunction, LinearFunction, transposeBackward } from "./functions_artisanal";
+import { GatherFunction, LinearFunction, MatmulFunction, transposeBackward } from "./functions_artisanal";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
@@ -261,179 +259,69 @@ export function gather(input: Tensor, dim: number, index: Tensor): Tensor {
  * @returns `(*, outFeatures)` or `(*)`, based on the shape of the weight
  */
 export function linear(input: Tensor, weight: Tensor, bias?: Tensor): Tensor {
+    if (input.ndim >= 3) {
+        const rows = foldRows(input);
+        if (rows !== null) {
+            const shape = input.shape.slice(0, -1);
+            if (weight.ndim === 2) {
+                shape.push(weight.shape[0]);
+            }
+            return linear(rows, weight, bias).view(shape);
+        }
+    }
     if (shouldCreateGradient(input, weight, bias)) {
         return LinearFunction.apply(input, weight, bias);
     }
     return LinearFunction.forward([input, weight, bias]);
 }
 
+/**
+ * Matrix product of two tensors, following `torch.matmul`: 1D operands are
+ * vectors and batch dimensions broadcast.
+ *
+ * As in PyTorch, a batched operand times an unbatched one is computed as a
+ * single matrix product of a view with the batch dimensions folded into the
+ * rows, when such a view exists, so its gradient is a single product too.
+ */
 export function matmul(input: Tensor, other: Tensor): Tensor {
-    const a: StridedShape = { shape: input.shape, strides: input.strides };
-    const b: StridedShape = { shape: other.shape, strides: other.strides };
-    const adims = a.shape.length;
-    const bdims = b.shape.length;
-    if (adims === 0 || bdims === 0) {
-        throw new Error("matmul requires at least 1D tensors");
-    }
-    let atensor = input;
-    let btensor = other;
-    let op: string;
-    let aop: StridedShape;
-    let bop: StridedShape;
-    let outputShape: Shape;
-    // If both tensors are 1-dimensional, the dot product (scalar) is returned
-    if (adims === 1 && bdims === 1) {
-        if (a.shape[0] !== b.shape[0]) {
-            throw new Error(
-                `inconsistent tensor size, expected tensor [${a.shape}] and src [${b.shape}] to have the same number of elements, but got ${a.shape[0]} and ${b.shape[0]} elements respectively`
-            );
+    if (input.ndim >= 3 && other.ndim >= 1 && other.ndim <= 2) {
+        const rows = foldRows(input);
+        if (rows !== null) {
+            const shape = input.shape.slice(0, -1);
+            if (other.ndim === 2) {
+                shape.push(other.shape[1]);
+            }
+            return matmulUnfolded(rows, other).view(shape);
         }
-        op = "dot";
-        aop = a;
-        bop = b;
-        outputShape = [];
-    }
-    // If both arguments are 2-dimensional, the matrix-matrix product is returned
-    else if (adims === 2 && bdims === 2) {
-        op = "mm";
-        aop = a;
-        bop = b;
-        outputShape = [a.shape[0], b.shape[1]];
-        if (aop.shape[1] !== b.shape[0]) {
-            throw new Error(
-                `mat1 and mat2 shapes cannot be multiplied (${a.shape[0]}x${a.shape[1]} and ${b.shape[0]}x${b.shape[1]})`
-            );
+    } else if (input.ndim === 1 && other.ndim >= 3) {
+        const rows = foldRows(transpose(other, -2, -1));
+        if (rows !== null) {
+            return matmulUnfolded(rows, input).view(other.shape.slice(0, -2).concat(other.shape[other.ndim - 1]));
         }
     }
-    // If the first argument is 1-dimensional and the second argument is 2-dimensional, a 1 is prepended to its dimension
-    else if (adims === 1 && bdims === 2) {
-        const aopshape = b.shape.slice();
-        const aopstrides = b.strides.slice();
-        aopshape[bdims - 1] = b.shape[bdims - 2];
-        aopshape[bdims - 2] = b.shape[bdims - 1];
-        aopstrides[bdims - 1] = b.strides[bdims - 2];
-        aopstrides[bdims - 2] = b.strides[bdims - 1];
-        op = "mv";
-        aop = { shape: aopshape, strides: aopstrides };
-        bop = a;
-        outputShape = [b.shape[bdims - 1]];
-        atensor = other;
-        btensor = input;
-        if (aop.shape[1] !== bop.shape[0]) {
-            throw new Error(
-                `mat1 and mat2 shapes cannot be multiplied (1x${bop.shape[0]} and ${aop.shape[1]}x${aop.shape[0]})`
-            );
-        }
-    }
-    // If the first argument is 2-dimensional and the second argument is 1-dimensional, the matrix-vector product is returned
-    else if (adims === 2 && bdims == 1) {
-        op = "mv";
-        aop = a;
-        bop = b;
-        outputShape = [a.shape[0]];
-        if (aop.shape[1] !== bop.shape[0]) {
-            throw new Error(
-                `size mismatch, got ${aop.shape[0]}, ${aop.shape[0]}x${aop.shape[1]},${b.shape[0]}`
-            );
-        }
-    } else if (adims >= 1 && bdims >= 1 && (adims > 2 || bdims > 2)) {
-        op = "bmm";
-        const broadcast = broadcastBatchedMatmul(input, other);
-        aop = reshapeBatchedMatmul(broadcast.a);
-        bop = reshapeBatchedMatmul(broadcast.b);
-        outputShape = broadcast.output.shape;
-        if (aop.shape[2] !== bop.shape[1]) {
-            throw new Error(
-                `mat1 and mat2 shapes cannot be multiplied (${aop.shape[1]}x${aop.shape[2]} and ${bop.shape[1]}x${bop.shape[2]})`
-            );
-        }
-    } else {
-        throw new Error(
-            `matmul not supported for ${adims}D and ${bdims}D tensors`
-        );
-    }
-    let params: KernelParamsInput = {};
-    if (op === "bmm") {
-        params = {
-            batchSize: Math.max(aop.shape[0], bop.shape[0]),
-            aRows: aop.shape[1],
-            aCols: aop.shape[2],
-            bCols: bop.shape[2],
-            aBatchStride: aop.strides[0],
-            aRowStride: aop.strides[1],
-            aColStride: aop.strides[2],
-            bBatchStride: bop.strides[0],
-            bRowStride: bop.strides[1],
-            bColStride: bop.strides[2],
-            alpha: 1.0,
-        };
-    } else if (op === "mm") {
-        params = {
-            aRows: aop.shape[0],
-            aCols: aop.shape[1],
-            bCols: bop.shape[1],
-            aRowStride: aop.strides[0],
-            aColStride: aop.strides[1],
-            bRowStride: bop.strides[0],
-            bColStride: bop.strides[1],
-            alpha: 1.0,
-        };
-    } else if (op === "mv") {
-        params = {
-            aRows: aop.shape[0],
-            aCols: aop.shape[1],
-            aRowStride: aop.strides[0],
-            aColStride: aop.strides[1],
-            bRowStride: bop.strides[0],
-        };
-    } else if (op === "dot") {
-        params = {
-            aRows: aop.shape[0],
-            aRowStride: aop.strides[0],
-            bRowStride: bop.strides[0],
-        };
-    }
-    return atensor.runKernel(
-        op,
-        { resultDtype: input.dtype },
-        params,
-        [outputShape],
-        btensor
-    )[0];
+    return matmulUnfolded(input, other);
 }
 
-export function mm(input: Tensor, other: Tensor): Tensor {
+function matmulUnfolded(input: Tensor, other: Tensor): Tensor {
     if (shouldCreateGradient(input, other)) {
-        throw new Error("mm gradient not supported yet");
-    } else {
-        if (input.shape.length !== 2 || other.shape.length !== 2) {
-            throw new Error(
-                `Expected 2D tensors, got ${input.shape} and ${other.shape}`
-            );
-        }
-        if (input.shape[1] !== other.shape[0]) {
-            throw new Error(
-                `Expected tensors inner dimensions to be compatible, got ${input.shape} and ${other.shape}`
-            );
-        }
-        const params = {
-            aRows: input.shape[0],
-            aCols: input.shape[1],
-            bCols: other.shape[1],
-            aRowStride: input.strides[0],
-            aColStride: input.strides[1],
-            bRowStride: other.strides[0],
-            bColStride: other.strides[1],
-            alpha: 1.0,
-        };
-        return input.runKernel(
-            "mm",
-            { resultDtype: input.dtype },
-            params,
-            [[params.aRows, params.bCols]],
-            other
-        )[0];
+        return MatmulFunction.apply(input, other);
     }
+    return MatmulFunction.forward([input, other]);
+}
+
+/** Views `input` as a matrix whose rows are all of its rows, or returns null if that needs a copy. */
+function foldRows(input: Tensor): Tensor | null {
+    const shape = [shapeSize(input.shape.slice(0, -1)), input.shape[input.ndim - 1]];
+    const strides = computeViewStrides(input, shape);
+    return strides === null ? null : input.withShape(shape, strides);
+}
+
+/** Matrix product of two 2D tensors. */
+export function mm(input: Tensor, other: Tensor): Tensor {
+    if (input.ndim !== 2 || other.ndim !== 2) {
+        throw new Error(`Expected 2D tensors, got ${input.shape} and ${other.shape}`);
+    }
+    return matmulUnfolded(input, other);
 }
 
 export function numel(input: Tensor): number {
@@ -615,6 +503,19 @@ export function t(input: Tensor): Tensor {
     const newShape = input.shape.slice().reverse();
     const newStrides = input.strides.slice().reverse();
     return input.withShape(newShape, newStrides, transposeBackward);
+}
+
+/** Returns a view of `input` with dimensions `dim0` and `dim1` swapped. */
+export function transpose(input: Tensor, dim0: number, dim1: number): Tensor {
+    const d0 = canonicalizeDim(input.ndim, dim0);
+    const d1 = canonicalizeDim(input.ndim, dim1);
+    const shape = input.shape.slice();
+    const strides = input.strides.slice();
+    if (d0 !== d1) {
+        [shape[d0], shape[d1]] = [shape[d1], shape[d0]];
+        [strides[d0], strides[d1]] = [strides[d1], strides[d0]];
+    }
+    return input.withShape(shape, strides, (ctx, gradient) => [transpose(gradient, d0, d1)]);
 }
 
 export function tensor(spec: TensorSpec): Tensor;
