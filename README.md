@@ -87,7 +87,7 @@ Its API surface is therefore not 100% compatible with pytorch, but I prioritize 
 ### Fundamental Types
 
 * `Device` is an abstraction over CPUs and GPUs allowing you to specify where tensors are allocated and executed.
-* `Dtype` is the data type of tensors and are specified as strings. Currently only `"float32"` is supported.
+* `Dtype` is the data type of tensors and is specified as a string. Integer and `float16` tensors can be stored and read, but ops currently compute only on `float32`.
 * `Shape` is an array of integers that specifies the size of each dimension of a tensor. For example, `[32, 3, 128, 256]` would be 32 batched 256x128 RGB images.
 * `Tensor` is a multi-dimensional array of data. It has a `device`, a `dtype`, a `shape`, and `storage` properties. It can be created in a variety of ways.
     * **Directly** with `torch.tensor(array)` or `new torch.Tensor(array)`

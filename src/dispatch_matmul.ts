@@ -1,5 +1,5 @@
 import type { Tensor } from "./tensor";
-import type { KernelParamsInput } from "./kernel";
+import { checkKernelDtype, type KernelParamsInput } from "./kernel";
 import { MatmulLayout, Strides, defaultStrides, matmulLayout } from "./shape";
 import { MmTileSize, matmulKernelName, mmTileSizes } from "./kernels_artisanal";
 import { planReduction, reduce } from "./dispatch_reduce";
@@ -21,6 +21,8 @@ export function matmul(input: Tensor, other: Tensor): Tensor {
     const layout = matmulLayout(input, other);
     const { outputShape, batchSize, m, n, k } = layout;
     if (batchSize * m * n === 0 || k === 0) {
+        checkKernelDtype("matmul", input.dtype, "array<f32>");
+        checkKernelDtype("matmul", other.dtype, "array<f32>");
         return zeros(outputShape, input.dtype, input.device);
     }
     if (n === 1) {

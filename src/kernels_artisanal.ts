@@ -53,6 +53,7 @@ function conv2dKernelSpec(withBias: boolean): KernelSpec {
         : "0.0";
     return {
         name: withBias ? "conv2d_bias" : "conv2d",
+        opName: "conv2d",
         config: [
             {
                 name: "dtype",
@@ -250,6 +251,7 @@ function mmKernelSpec(tile: MmTileSize, batchRank: number): KernelSpec {
     ${store.join("\n    ")}`;
     return {
         name: matmulKernelName({ kind: "mm", tile, batchRank }),
+        opName: "matmul",
         config: [{ name: "dtype" }, { name: "aKFast" }, { name: "bNFast" }],
         parameters,
         inputs: [
@@ -313,6 +315,7 @@ function mvKernelSpec(batchRank: number): KernelSpec {
     }`;
     return {
         name: matmulKernelName({ kind: "mv", batchRank }),
+        opName: "matmul",
         config: [{ name: "dtype" }, { name: "threads" }, { name: "laneStride" }],
         parameters,
         inputs: [

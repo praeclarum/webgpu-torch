@@ -11,7 +11,8 @@ import {
     newTypedArrayFromArray,
 } from "./storage";
 import { type GradientFunction, GradientContext, isGradEnabled, shouldCreateGradient, noGrad } from "./autograd";
-import { shaderTypeToDtype, type KernelConfigInput, type KernelParamsInput } from "./kernel";
+import { checkKernelDtype, shaderTypeToDtype, type KernelConfigInput, type KernelParamsInput } from "./kernel";
+import { registry as kernelRegistry } from "./kernels";
 import * as ops from "./ops_opgen";
 import * as aops from "./ops_artisanal";
 import { TensorBase } from "./tensor_base";
@@ -251,6 +252,14 @@ export class Tensor extends TensorBase {
         if (this.requiresGrad && isGradEnabled()) {
             throw new Error(`A tensor that requires a gradient cannot be used in an in-place operation`);
         }
+        const spec = kernelRegistry[name];
+        if (spec !== undefined) {
+            const op = spec.opName ?? name;
+            checkKernelDtype(op, this.dtype, spec.outputs[0].shaderType);
+            for (let i = 0; i < additionalInputs.length; i++) {
+                checkKernelDtype(op, additionalInputs[i].dtype, spec.inputs[i].shaderType);
+            }
+        }
         const owner = this._node.node.storageOwner;
         const readsOverlap = additionalInputs.some((t) =>
             t._node.node.storageOwner === owner &&
@@ -287,6 +296,18 @@ export class Tensor extends TensorBase {
     ): Tensor[] {
         if (outputs.length === 0) {
             throw new Error(`Cannot run kernel "${name}" without any outputs`);
+        }
+        const spec = kernelRegistry[name];
+        if (spec !== undefined) {
+            const op = spec.opName ?? name;
+            checkKernelDtype(op, this.dtype, spec.inputs[0].shaderType);
+            for (let i = 0; i < additionalInputs.length; i++) {
+                checkKernelDtype(op, additionalInputs[i].dtype, spec.inputs[i + 1].shaderType);
+            }
+            for (let i = 0; i < outputs.length; i++) {
+                const output = outputs[i];
+                if (output instanceof Tensor) checkKernelDtype(op, output.dtype, spec.outputs[i].shaderType);
+            }
         }
         const d = this.device;
         const kernel = d.getKernel(name, config);

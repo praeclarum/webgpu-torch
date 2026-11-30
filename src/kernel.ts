@@ -28,6 +28,7 @@ export type ShaderType =
 
 export interface KernelSpec {
     name: string;
+    opName?: string;
     config: KernelConfigSpec[];
     workgroupSize: [ExprCode, ExprCode, ExprCode];
     parameters: KernelParamSpec[];
@@ -310,6 +311,14 @@ export function shaderTypeToDtype(shaderType: ShaderType): Dtype {
             return "uint8";
         default:
             throw new Error(`Unknown shader type ${shaderType}`);
+    }
+}
+
+export function checkKernelDtype(op: string, dtype: Dtype, shaderType: ShaderType): void {
+    if (dtype === "float32" && shaderType === "array<f32>") return;
+    const expected = shaderTypeToDtype(shaderType);
+    if (dtype !== expected) {
+        throw new Error(`${op}: dtype ${dtype} is not supported; only ${expected}`);
     }
 }
 
