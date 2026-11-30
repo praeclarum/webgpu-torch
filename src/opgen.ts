@@ -142,7 +142,6 @@ function getElementwiseKernelSpec(
     ${body};`;
     return {
         name: elementwiseKernelName(op.name, variant),
-        opName: op.name,
         config: [{ name: "dtype" }],
         parameters,
         inputs,
@@ -343,7 +342,6 @@ function getReductionKernelSpec(op: ReductionOpSpec, variant: ReductionVariant &
     }`;
     return {
         name: reductionKernelName(op.name, variant),
-        opName: op.name,
         config: [{ name: "dtype" }, { name: "threads" }, { name: "laneStride" }],
         parameters,
         inputs: [{ name: "input", shaderType: "array<f32>" }],
@@ -382,7 +380,6 @@ function getReductionGradKernelSpec(op: ReductionOpSpec, backward: ExprNode, ran
     ${body};`;
     return {
         name: reductionKernelName(op.name, { stage: "grad", rank }),
-        opName: op.name,
         config: [{ name: "dtype" }],
         parameters,
         inputs: operands.map((name) => ({ name, shaderType: "array<f32>" })),
@@ -392,3 +389,4 @@ function getReductionGradKernelSpec(op: ReductionOpSpec, backward: ExprNode, ran
         shader,
     };
 }
+

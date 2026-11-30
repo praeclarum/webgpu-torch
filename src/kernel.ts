@@ -28,7 +28,6 @@ export type ShaderType =
 
 export interface KernelSpec {
     name: string;
-    opName?: string;
     config: KernelConfigSpec[];
     workgroupSize: [ExprCode, ExprCode, ExprCode];
     parameters: KernelParamSpec[];
@@ -115,6 +114,23 @@ export abstract class Kernel {
             const configSpec = this._spec.config[i];
             const configValue = this._config[i];
             this._configEnv[configSpec.name] = configValue;
+        }
+    }
+
+    /** Kernels read and write storage as their bindings' types, so mismatched tensors would be reinterpreted. */
+    checkDtypes(inputs: readonly { dtype: Dtype }[], outputs: readonly { dtype: Dtype }[]): void {
+        for (let i = 0; i < inputs.length; i++) {
+            this.checkDtype(inputs[i].dtype, this._spec.inputs[i]);
+        }
+        for (let i = 0; i < outputs.length; i++) {
+            this.checkDtype(outputs[i].dtype, this._spec.outputs[i]);
+        }
+    }
+
+    private checkDtype(dtype: Dtype, binding: KernelInputSpec): void {
+        const expected = shaderTypeToDtype(binding.shaderType);
+        if (dtype !== expected) {
+            throw new Error(`${this._spec.name}: dtype ${dtype} is not supported; only ${expected}`);
         }
     }
 
@@ -311,14 +327,6 @@ export function shaderTypeToDtype(shaderType: ShaderType): Dtype {
             return "uint8";
         default:
             throw new Error(`Unknown shader type ${shaderType}`);
-    }
-}
-
-export function checkKernelDtype(op: string, dtype: Dtype, shaderType: ShaderType): void {
-    if (dtype === "float32" && shaderType === "array<f32>") return;
-    const expected = shaderTypeToDtype(shaderType);
-    if (dtype !== expected) {
-        throw new Error(`${op}: dtype ${dtype} is not supported; only ${expected}`);
     }
 }
 
