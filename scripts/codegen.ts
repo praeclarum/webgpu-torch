@@ -1,6 +1,5 @@
 import { CodeWriter } from "../src/opgen";
 import { OpSpec, ReductionOpSpec } from "../src/op_spec";
-import { opKernelSpecs } from "../src/kernels_opgen";
 import { registry as opRegistry } from "../src/op_table";
 
 // import fs
@@ -52,21 +51,6 @@ function writeOpHeader(opSpec: OpSpec, name: string, isAlias: boolean, suffix: s
     }
 };
 
-function writeParams(inputName: string, otherIsScalar: boolean, hasAlpha: boolean, alphaName: string, w: CodeWriter) {
-    w.writeLine(`const params = {`);
-    w.indent();
-    w.writeLine(`size: shapeSize(${inputName}.shape),`);
-    // w.writeLine(`strideX: 1,`);
-    if (otherIsScalar) {
-        w.writeLine(`other: other,`);
-    }
-    if (hasAlpha) {
-        w.writeLine(`alpha: ${alphaName} ?? 1.0,`);
-    }
-    w.dedent();
-    w.writeLine(`};`);
-}
-
 function writeReductionParams(sizeShapeName: string, dimName: string | null, w: CodeWriter) {
     w.writeLine(`const params = {`);
     w.indent();
@@ -82,156 +66,68 @@ function writeReductionParams(sizeShapeName: string, dimName: string | null, w: 
     w.writeLine(`};`);
 }
 
+/** Arguments that forward an op's operands after `input`, as in `other, alpha`. */
+function opArgs(opSpec: OpSpec): string {
+    const args: string[] = [];
+    if (opSpec.type === "binary") {
+        args.push("other");
+    }
+    if (opSpec.alpha) {
+        args.push("alpha");
+    }
+    return args.map((arg) => ", " + arg).join("");
+}
+
+/** Arguments for an elementwise dispatch call after `input`; unary ops pass `undefined` for `other`. */
+function elementwiseDispatchArgs(opSpec: OpSpec, alphaName: string): string {
+    if (opSpec.type === "binary") {
+        return opSpec.alpha ? `, other, ${alphaName}` : ", other";
+    }
+    return opSpec.alpha ? `, undefined, ${alphaName}` : "";
+}
+
+/** The public functions and methods of an op: itself, then its in-place form. */
+function opMethodNames(opSpec: OpSpec): string[] {
+    return opSpec.type === "reduction" ? [opSpec.name] : [opSpec.name, opSpec.name + "_"];
+}
+
 // Write the Tensor class
 function writeTensorCode(): void {
     const w = new CodeWriter();
     w.indent();
-    for (const [opSpec, kernelSpec] of opKernelSpecs) {
-        const isInplace = kernelSpec.name.endsWith("_");
-        const isGrad = kernelSpec.name.endsWith("_grad");
-        if (isGrad) continue;
-        const isStrided = kernelSpec.name.includes("_strided");
-        if (isStrided) continue;
-        const isOtherScalar = kernelSpec.name.includes("_scalar");
-        if (isOtherScalar) continue;
-        const isBinary = opSpec.type === "binary";
-        const hasAlpha = opSpec.alpha ?? false;
+    for (const opSpec of opRegistry) {
         const isReduction = opSpec.type === "reduction";
-        if (isReduction && kernelSpec.name.endsWith("_dim")) continue;
-        writeOpHeader(opSpec, kernelSpec.name, false, " {", w);
-        w.indent();
-        if (isInplace) {
-            if (isBinary) {
-                w.writeLine(`if (typeof other === "number") {`);
-                w.indent();
-                writeParams("this", true, hasAlpha, "alpha", w);
-                w.writeLine(`return this.runKernelInplace("${kernelSpec.name.replace('_', '_scalar_')}", { dtype: this.dtype }, params);`);
-                w.dedent();
-                w.writeLine(`} else {`);
-                w.indent();
-                w.writeLine(`const broadcasted = broadcastShapes(this, other);`);
-                w.writeLine(`if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {`);
-                w.indent();
-                // Build broadcasted params
-                const maxdim = 4;
-                w.writeLine(`const inputDims = broadcasted.a.shape.length;`);
-                w.writeLine(`const otherDims = broadcasted.b.shape.length;`);
-                w.writeLine(`if (inputDims > ${maxdim} || otherDims > ${maxdim}) {`);
-                w.indent();
-                w.writeLine(`throw new Error("Broadcasting not supported for tensors with more than ${maxdim} dimensions");`);
-                w.dedent();
-                w.writeLine(`}`);
-                w.writeLine(`const params = {`);
-                w.indent();
-                for (let dim = 0; dim < maxdim; ++dim) {
-                    w.writeLine(`inputStrides${dim}: inputDims > ${dim} ? broadcasted.a.strides[${dim}] : 0,`);
-                    w.writeLine(`otherStrides${dim}: otherDims > ${dim} ? broadcasted.b.strides[${dim}] : 0,`);
-                    w.writeLine(`outputStrides${dim}: broadcasted.output.shape.length > ${dim} ? broadcasted.output.strides[${dim}] : 1,`);
-                }
-                w.writeLine(`size: shapeSize(broadcasted.output.shape),`);
-                if (hasAlpha) {
-                    w.writeLine(`alpha: alpha ?? 1.0,`);
-                }
-                w.dedent();
-                w.writeLine(`};`);
-                const nameWithoutTrailingUnderscore = kernelSpec.name.slice(0, -1);
-                w.writeLine(`return this.runKernelInplace("${nameWithoutTrailingUnderscore}_strided_", { dtype: this.dtype }, params, other);`);
-                w.dedent();
-                w.writeLine(`} else {`);
-                w.indent();
-                // Build contiguous params
-                writeParams("this", false, hasAlpha, "alpha", w);
-                w.writeLine(`return this.runKernelInplace("${kernelSpec.name}", { dtype: this.dtype }, params, other);`);
-                w.dedent();
-                w.writeLine(`}`);
-                w.dedent();
-                w.writeLine(`}`);
+        for (const name of opMethodNames(opSpec)) {
+            const isInplace = name.endsWith("_");
+            writeOpHeader(opSpec, name, false, " {", w);
+            w.indent();
+            if (isInplace) {
+                w.writeLine(`return elementwiseInplace("${opSpec.name}", this${elementwiseDispatchArgs(opSpec, "alpha")});`);
+            }
+            else if (isReduction) {
+                w.writeLine(`return ops.${name}(this, dim, keepdim);`);
             }
             else {
-                writeParams("this", isOtherScalar, hasAlpha, "alpha", w);
-                w.writeLine(`return this.runKernelInplace("${kernelSpec.name}", { dtype: this.dtype }, params);`);
+                w.writeLine(`return ops.${name}(this${opArgs(opSpec)});`);
             }
-        }
-        else {
-            if (isReduction) {
-                w.writeLine(`return ops.${kernelSpec.name}(this, dim, keepdim);`);
-            }
-            else if (isBinary) {
-                if (hasAlpha) {
-                    w.writeLine(`return ops.${kernelSpec.name}(this, other, alpha);`);
+            w.dedent();
+            w.writeLine(`}`);
+            if (!isInplace) {
+                for (const alias of opSpec.aliases ?? []) {
+                    writeOpHeader(opSpec, alias, true, " {", w);
+                    w.indent();
+                    w.writeLine(`return ops.${name}(this${opArgs(opSpec)});`);
+                    w.dedent();
+                    w.writeLine(`}`);
                 }
-                else {
-                    w.writeLine(`return ops.${kernelSpec.name}(this, other);`);
-                }
-            }
-            else {
-                if (hasAlpha) {
-                    w.writeLine(`return ops.${kernelSpec.name}(this, alpha);`);
-                }
-                else {
-                    w.writeLine(`return ops.${kernelSpec.name}(this);`);
-                }
-            }
-        }
-        w.dedent();
-        w.writeLine(`}`);
-        if (!isInplace) {
-            for (const alias of opSpec.aliases ?? []) {
-                writeOpHeader(opSpec, alias, true, " {", w);
-                w.indent();
-                if (isBinary) {
-                    if (hasAlpha) {
-                        w.writeLine(`return ops.${kernelSpec.name}(this, other, alpha);`);
-                    }
-                    else {
-                        w.writeLine(`return ops.${kernelSpec.name}(this, other);`);
-                    }
-                }
-                else {
-                    if (hasAlpha) {
-                        w.writeLine(`return ops.${kernelSpec.name}(this, alpha);`);
-                    }
-                    else {
-                        w.writeLine(`return ops.${kernelSpec.name}(this);`);
-                    }
-                }
-                w.dedent();
-                w.writeLine(`}`);
             }
         }
     }
     const code = w.toString();
-    // console.log(code);
     const path = absSrcDir + "/tensor.ts";
     insertCodegenIntoFile(path, code);
 }
 writeTensorCode();
-
-// Write the Tensor class
-function writeTensorDeclCode(): void {
-    const w = new CodeWriter();
-    w.indent();
-    for (const [opSpec, kernelSpec] of opKernelSpecs) {
-        const isInplace = kernelSpec.name.endsWith("_");
-        const isGrad = kernelSpec.name.endsWith("_grad");
-        if (isGrad) continue;
-        const isStrided = kernelSpec.name.includes("_strided");
-        if (isStrided) continue;
-        const isOtherScalar = kernelSpec.name.includes("_scalar");
-        if (isOtherScalar) continue;
-        writeOpHeader(opSpec, kernelSpec.name, false, ";", w);
-        if (!isInplace) {
-            for (const alias of opSpec.aliases ?? []) {
-                writeOpHeader(opSpec, alias, true, ";", w);
-            }
-        }
-    }
-    const code = w.toString();
-    // console.log(code);
-    const path = absSrcDir + "/tensor.d.ts";
-    // insertCodegenIntoFile(path, code);
-}
-writeTensorDeclCode();
 
 // Write autograd functions
 function writeFunctionsCode(): void {
@@ -243,33 +139,19 @@ function writeFunctionsCode(): void {
     GradientFunctionOutput,
 } from "./autograd";
 import type { Tensor } from "./tensor";
-import { runElementwiseGradientKernel } from "./ops_high";
-import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } from "./shape";`);
-    for (const [opSpec, kernelSpec] of opKernelSpecs) {
-        const isInplace = kernelSpec.name.endsWith("_");
-        if (isInplace) {
-            continue;
-        }
-        const isGrad = kernelSpec.name.endsWith("_grad");
-        if (isGrad) continue;
-        const isStrided = kernelSpec.name.includes("_strided");
-        if (isStrided) continue;
-        const isScalarKernel = kernelSpec.name.includes("_scalar");
-        if (isScalarKernel) continue;
+import { elementwise, elementwiseGrad } from "./dispatch_elementwise";
+import { shapeSize, defaultStrides } from "./shape";`);
+    for (const opSpec of opRegistry) {
+        const name = opSpec.name;
         const isBinary = opSpec.type === "binary";
         const isReduction = opSpec.type === "reduction";
         const hasAlpha = opSpec.alpha ?? false;
-        const className = kernelSpec.name[0].toUpperCase() + kernelSpec.name.slice(1) + "Function";
+        const className = name[0].toUpperCase() + name.slice(1) + "Function";
         const config: {[name: string]: number|string} = {dtype: "float32"};
         let outputShapesS: string = "[input.shape]";
         if (isReduction) {
             outputShapesS = "[[]]";
-            if (kernelSpec.config.find(x => x.name==="dim")) {
-                continue;
-            }
-            else {
-                config["workgroupSize"] = 256;
-            }
+            config["workgroupSize"] = 256;
         }
         const configS = JSON.stringify(config);
         const writeUnpackInputs = (inputsName: string, includeAlpha: boolean) => {
@@ -332,7 +214,7 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             w.writeLine(`let outputStrides = defaultStrides(outputShape);`);
             writeReductionParams("outputShape", "dim", w);
             w.writeLine(`if (!keepdim) outputShape.splice(dim, 1);`);
-            w.writeLine(`return input.runKernel(\"${kernelSpec.name}_dim\", {dim,maxdim:inputShape.length,dtype:\"${config.dtype}\"}, params, [outputShape])[0];`);
+            w.writeLine(`return input.runKernel(\"${name}_dim\", {dim,maxdim:inputShape.length,dtype:\"${config.dtype}\"}, params, [outputShape])[0];`);
             w.dedent();
             w.writeLine(`} else {`);
             w.indent();
@@ -343,63 +225,12 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             w.writeLine(`} else {`);
             w.indent();
             writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel(\"${kernelSpec.name}\", ${configS}, params, ${outputShapesS})[0];`);
-            w.dedent();
-            w.writeLine(`}`);
-        }
-        else if (isBinary) {
-            w.writeLine(`if (typeof other === "number") {`);
-            w.indent();
-            writeParams("input", true, hasAlpha, "alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_scalar", ${configS}, params, ${outputShapesS})[0];`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            w.writeLine(`const broadcasted = broadcastShapes(input, other);`);
-            w.writeLine(`if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {`);
-            w.indent();
-            // Build broadcasted params
-            const maxdim = 4;
-            w.writeLine(`const inputDims = broadcasted.a.shape.length;`);
-            w.writeLine(`const otherDims = broadcasted.b.shape.length;`);
-            w.writeLine(`if (inputDims > ${maxdim} || otherDims > ${maxdim}) {`);
-            w.indent();
-            w.writeLine(`throw new Error("Broadcasting not supported for tensors with more than ${maxdim} dimensions");`);
-            w.dedent();
-            w.writeLine(`}`);
-            w.writeLine(`const params = {`);
-            w.indent();
-            for (let dim = 0; dim < maxdim; ++dim) {
-                w.writeLine(`inputStrides${dim}: inputDims > ${dim} ? broadcasted.a.strides[${dim}] : 0,`);
-                w.writeLine(`otherStrides${dim}: otherDims > ${dim} ? broadcasted.b.strides[${dim}] : 0,`);
-                w.writeLine(`outputStrides${dim}: broadcasted.output.shape.length > ${dim} ? broadcasted.output.strides[${dim}] : 1,`);
-            }
-            w.writeLine(`size: shapeSize(broadcasted.output.shape),`);
-            if (hasAlpha) {
-                w.writeLine(`alpha: alpha ?? 1.0,`);
-            }
-            w.dedent();
-            w.writeLine(`};`);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_strided", ${configS}, params, [broadcasted.output.shape], other)[0];`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            // Build contiguous params
-            w.writeLine(`if (shapeSize(input.shape) !== shapeSize(other.shape)) {`);
-            w.indent();
-            w.writeLine(`throw new Error(\`Shape sizes must match. Got \${input.shape} and \${other.shape}\`);`);
-            w.dedent();
-            w.writeLine(`}`);
-            writeParams("input", false, hasAlpha, "alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}", ${configS}, params, ${outputShapesS}, other)[0];`);
-            w.dedent();
-            w.writeLine(`}`);
+            w.writeLine(`return input.runKernel(\"${name}\", ${configS}, params, ${outputShapesS})[0];`);
             w.dedent();
             w.writeLine(`}`);
         }
         else {
-            writeParams("input", false, hasAlpha, "alpha", w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}", ${configS}, params, ${outputShapesS})[0];`);
+            w.writeLine(`return elementwise("${name}", input${elementwiseDispatchArgs(opSpec, "alpha")});`);
         }
         w.dedent();
         w.writeLine(`}`);
@@ -441,7 +272,7 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             w.writeLine(`if (typeof dim === "number") {`);
             w.indent();
             writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_dim_grad", ${configS}, params, [input.shape], output, outputGrad);`);
+            w.writeLine(`return input.runKernel("${name}_dim_grad", ${configS}, params, [input.shape], output, outputGrad);`);
             w.dedent();
             w.writeLine(`} else {`);
             w.indent();
@@ -452,26 +283,12 @@ import { shapeSize, defaultStrides, broadcastShapes, stridedShapeIsContiguous } 
             w.writeLine(`} else {`);
             w.indent();
             writeReductionParams("input.shape", null, w);
-            w.writeLine(`return input.runKernel("${kernelSpec.name}_grad", ${configS}, params, [input.shape], output, outputGrad);`);
-            w.dedent();
-            w.writeLine(`}`);
-        }
-        else if (isBinary) {
-            w.writeLine(`if (typeof other === "number") {`);
-            w.indent();
-            writeParams("input", true, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_scalar_grad", ${configS}, params, [input.shape], outputGrad);`);
-            w.dedent();
-            w.writeLine(`} else {`);
-            w.indent();
-            writeParams("input", false, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_grad", ${configS}, params, [input.shape, other.shape], outputGrad, other);`);
+            w.writeLine(`return input.runKernel("${name}_grad", ${configS}, params, [input.shape], output, outputGrad);`);
             w.dedent();
             w.writeLine(`}`);
         }
         else {
-            writeParams("input", false, hasAlpha, "ctx.alpha", w);
-            w.writeLine(`return runElementwiseGradientKernel(input, "${kernelSpec.name}_grad", ${configS}, params, [input.shape], outputGrad);`);
+            w.writeLine(`return elementwiseGrad("${name}", outputGrad, input${elementwiseDispatchArgs(opSpec, "ctx.alpha")});`);
         }
         w.dedent();
         w.writeLine(`}`);
@@ -555,22 +372,11 @@ function writeOpsCode(): void {
     w.writeLine(`import * as functions from "./functions_opgen";
 import { Tensor } from "./tensor";
 import { unary, unaryWithAlpha, binary, binaryWithAlpha, reduction } from "./ops_high";`);
-    for (const [opSpec, kernelSpec] of opKernelSpecs) {
-        const isInplace = kernelSpec.name.endsWith("_");
-        if (isInplace) {
-            continue;
-        }
-        const isGrad = kernelSpec.name.endsWith("_grad");
-        if (isGrad) continue;
-        const isStrided = kernelSpec.name.includes("_strided");
-        if (isStrided) continue;
-        const isOtherScalar = kernelSpec.name.includes("_scalar");
-        if (isOtherScalar) continue;
+    for (const opSpec of opRegistry) {
         const isBinary = opSpec.type === "binary";
         const isReduction = opSpec.type === "reduction";
-        if (isReduction && kernelSpec.name.endsWith("_dim")) continue;
         const hasAlpha = opSpec.alpha ?? false;
-        const funcName = kernelSpec.name[0].toUpperCase() + kernelSpec.name.slice(1) + "Function";
+        const funcName = opSpec.name[0].toUpperCase() + opSpec.name.slice(1) + "Function";
         const writeHeader = (name: string, isAlias: boolean) => {
             writeOpDocs(opSpec, "input", isAlias, w);
             if (isReduction) {
@@ -592,7 +398,7 @@ import { unary, unaryWithAlpha, binary, binaryWithAlpha, reduction } from "./ops
                 }
             }
         };
-        writeHeader(kernelSpec.name, false);
+        writeHeader(opSpec.name, false);
         w.indent();
         if (isReduction) {
             w.writeLine(`return reduction(functions.${funcName}, input, dim, keepdim);`);
@@ -620,18 +426,18 @@ import { unary, unaryWithAlpha, binary, binaryWithAlpha, reduction } from "./ops
             w.indent();
             if (isBinary) {
                 if (hasAlpha) {
-                    w.writeLine(`return ${kernelSpec.name}(input, other, alpha);`);
+                    w.writeLine(`return ${opSpec.name}(input, other, alpha);`);
                 }
                 else {
-                    w.writeLine(`return ${kernelSpec.name}(input, other);`);
+                    w.writeLine(`return ${opSpec.name}(input, other);`);
                 }
             }
             else {
                 if (hasAlpha) {
-                    w.writeLine(`return ${kernelSpec.name}(input, alpha);`);
+                    w.writeLine(`return ${opSpec.name}(input, alpha);`);
                 }
                 else {
-                    w.writeLine(`return ${kernelSpec.name}(input);`);
+                    w.writeLine(`return ${opSpec.name}(input);`);
                 }
             }
             w.dedent();

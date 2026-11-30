@@ -2,12 +2,14 @@
 import { KernelInputSpec, KernelOutputSpec, KernelParamSpec, KernelSpec } from "./kernel";
 import {
     ExprCode,
+    ExprNode,
     exprCodeToWebGLShader,
     exprNodeToWebGLShader,
     parseCode,
     substituteIdentifiers,
 } from "./expr";
 import { BinaryOpSpec, OpSpec, ReductionOpSpec, UnaryOpSpec } from "./op_spec";
+import { maxRank } from "./shape";
 
 export class CodeWriter {
     private indentLevel = 0;
@@ -29,10 +31,8 @@ export class CodeWriter {
 export function opSpecToKernelSpecs(op: OpSpec): KernelSpec[] {
     if (op.type == "reduction") {
         return getReductionKernelSpecs(op as ReductionOpSpec);
-    } else if (op.type == "binary") {
-        return getBinaryKernelSpecs(op as BinaryOpSpec);
     } else {
-        return getUnaryKernelSpecs(op as UnaryOpSpec);
+        return getElementwiseKernelSpecs(op as UnaryOpSpec | BinaryOpSpec);
     }
 }
 
@@ -44,35 +44,148 @@ function getReductionKernelSpecs(op: ReductionOpSpec): KernelSpec[] {
     return specs;
 }
 
-function getBinaryKernelSpecs(op: BinaryOpSpec): KernelSpec[] {
-    const specs = [
-        getBinaryKernelSpec(op, false, false, false),
-        getBinaryKernelSpec(op, true, false, false),
-        getBinaryKernelSpec(op, false, true, false),
-        getBinaryKernelSpec(op, true, true, false),
-        getBinaryKernelSpec(op, false, false, true),
-        getBinaryKernelSpec(op, true, false, true),
-    ];
-    if (op.backward) {
-        specs.push(getBinaryGradKernelSpec(op, op.backward, false));
-        specs.push(getBinaryGradKernelSpec(op, op.backward, true));
-        for (let rank = 1; rank <= 8; rank++) {
-            specs.push(getBinaryGradKernelSpec(op, op.backward, false, rank));
-            specs.push(getBinaryGradKernelSpec(op, op.backward, true, rank));
+/**
+ * One specialization of an elementwise op. Dispatch picks the variant that
+ * fits its operands and names it with `elementwiseKernelName`.
+ */
+export interface ElementwiseVariant {
+    /** Computes `inputGrad` (and `otherGrad`) instead of `output`. */
+    grad: boolean;
+    /** Writes `output` over `input`. */
+    inplace: boolean;
+    /** `other` is an f32 parameter instead of a tensor. */
+    scalar: boolean;
+    /**
+     * 0 when every operand is contiguous with the output, so all are read at
+     * the flat index. Otherwise the rank of the strided iteration space; see
+     * `elementwiseLayout`.
+     */
+    rank: number;
+}
+
+export function elementwiseKernelName(op: string, variant: ElementwiseVariant): string {
+    let name = op;
+    if (variant.scalar) name += "_scalar";
+    if (variant.rank > 0) name += "_strided" + variant.rank;
+    if (variant.grad) name += "_grad";
+    if (variant.inplace) name += "_";
+    return name;
+}
+
+function getElementwiseKernelSpecs(op: UnaryOpSpec | BinaryOpSpec): KernelSpec[] {
+    const forward = parseCode(op.forward);
+    const backward = op.backward === undefined ? undefined : parseCode(op.backward);
+    const specs: KernelSpec[] = [];
+    for (const scalar of op.type === "binary" ? [false, true] : [false]) {
+        for (let rank = 0; rank <= maxRank; rank++) {
+            for (const inplace of [false, true]) {
+                specs.push(getElementwiseKernelSpec(op, forward, { grad: false, inplace, scalar, rank }));
+            }
+            if (backward !== undefined) {
+                specs.push(getElementwiseKernelSpec(op, backward, { grad: true, inplace: false, scalar, rank }));
+            }
         }
     }
     return specs;
 }
 
-function getUnaryKernelSpecs(op: UnaryOpSpec): KernelSpec[] {
-    const specs = [getUnaryKernelSpec(op), getUnaryInplaceKernelSpec(op)];
-    if (op.backward) {
-        specs.push(getUnaryGradKernelSpec(op, op.backward));
-        for (let rank = 1; rank <= 8; rank++) {
-            specs.push(getUnaryGradKernelSpec(op, op.backward, rank));
+/**
+ * Operands are read through per-operand strides (strided variants) or at the
+ * flat index (contiguous variants). Outputs, except an in-place `input`, are
+ * contiguous and written at the flat index.
+ */
+function getElementwiseKernelSpec(
+    op: UnaryOpSpec | BinaryOpSpec,
+    ast: ExprNode,
+    variant: ElementwiseVariant
+): KernelSpec {
+    const { grad, inplace, scalar, rank } = variant;
+    const binary = op.type === "binary";
+    const operands = ["input"];
+    if (binary && !scalar) operands.push("other");
+    if (grad) operands.push("outputGrad");
+
+    const parameters: KernelParamSpec[] = [{ name: "size", shaderType: "u32" }];
+    const subs: { [name: string]: ExprNode } = {};
+    let indexCode = "";
+    if (rank === 0) {
+        for (const operand of operands) {
+            subs[operand] = `${operand}[index]`;
+        }
+    } else {
+        // The outermost coordinate is what remains of the index, so it needs no shape.
+        if (rank > 1) {
+            indexCode += "var remaining = index;";
+        }
+        for (let dim = rank - 1; dim > 0; dim--) {
+            parameters.push({ name: `shape${dim}`, shaderType: "u32" });
+            indexCode += `
+    let coordinate${dim} = remaining % parameters.shape${dim};
+    remaining = u32(remaining / parameters.shape${dim});`;
+        }
+        for (const operand of operands) {
+            const terms: string[] = [];
+            for (let dim = 0; dim < rank; dim++) {
+                parameters.push({ name: `${operand}Stride${dim}`, shaderType: "u32" });
+                const coordinate = rank === 1 ? "index" : dim === 0 ? "remaining" : `coordinate${dim}`;
+                terms.push(`${coordinate} * parameters.${operand}Stride${dim}`);
+            }
+            indexCode += `
+    let ${operand}Index = ${terms.join(" + ")};`;
+            subs[operand] = `${operand}[${operand}Index]`;
         }
     }
-    return specs;
+    if (scalar) {
+        parameters.push({ name: "other", shaderType: "f32" });
+        subs.other = "parameters.other";
+    }
+    if (op.alpha) {
+        parameters.push({ name: "alpha", shaderType: "f32" });
+        subs.alpha = "parameters.alpha";
+    }
+
+    const outputs: KernelOutputSpec[] = [];
+    let declarations = "";
+    if (grad) {
+        subs.inputGrad = "inputGrad[index]";
+        outputs.push({ name: "inputGrad", shaderType: "array<f32>", size: "size" });
+        if (binary && scalar) {
+            subs.otherGrad = "otherGrad";
+            declarations = "var otherGrad = 0.0;";
+        } else if (binary) {
+            subs.otherGrad = "otherGrad[index]";
+            outputs.push({ name: "otherGrad", shaderType: "array<f32>", size: "size" });
+        }
+    } else if (inplace) {
+        subs.output = subs.input;
+        outputs.push({ name: "input", shaderType: "array<f32>", size: "size" });
+    } else {
+        subs.output = "output[index]";
+        outputs.push({ name: "output", shaderType: "array<f32>", size: "size" });
+    }
+    const inputs: KernelInputSpec[] = operands
+        .filter((operand) => !(inplace && operand === "input"))
+        .map((name) => ({ name, shaderType: "array<f32>" }));
+
+    const body = exprNodeToWebGLShader(substituteIdentifiers(ast, subs));
+    const shader = `
+    let index = global_id.x;
+    if (index >= parameters.size) {
+        return;
+    }
+    ${indexCode}
+    ${declarations}
+    ${body};`;
+    return {
+        name: elementwiseKernelName(op.name, variant),
+        config: [{ name: "dtype" }],
+        parameters,
+        inputs,
+        outputs,
+        workgroupSize: [256, 1, 1],
+        workgroupCount: ["size/256", 1, 1],
+        shader,
+    };
 }
 
 function getReductionKernelSpec(op: ReductionOpSpec): KernelSpec {
@@ -330,425 +443,6 @@ function getReductionDimKernelSpec(op: ReductionOpSpec): KernelSpec {
         outputs: [
             {
                 name: "output",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        shader: shader,
-    };
-}
-
-function getBinaryKernelSpec(
-    op: BinaryOpSpec,
-    inplace: boolean,
-    isOtherScalar: boolean,
-    strided: boolean
-): KernelSpec {
-    const maxdim = 4;
-    const parameters: KernelParamSpec[] = [
-        {
-            name: "size",
-            shaderType: "u32",
-        },
-    ];
-    if (strided) {
-        for (let dim = 0; dim < maxdim; dim++) {
-            parameters.push({
-                name: `inputStrides${dim}`,
-                shaderType: "u32",
-            });
-            parameters.push({
-                name: `otherStrides${dim}`,
-                shaderType: "u32",
-            });
-            parameters.push({
-                name: `outputStrides${dim}`,
-                shaderType: "u32",
-            });
-        }
-    }
-    const subs: any = {
-        input: "input[inputIndex]",
-        other: "other[otherIndex]",
-        output: "output[outputIndex]",
-    };
-    if (inplace) {
-        subs.output = "input[outputIndex]";
-    }
-    if (isOtherScalar) {
-        subs.other = "parameters.other";
-        parameters.push({
-            name: "other",
-            shaderType: "f32",
-        });
-    }
-    if (op.alpha !== undefined && op.alpha) {
-        parameters.push({
-            name: "alpha",
-            shaderType: "f32",
-        });
-        subs["alpha"] = "parameters.alpha";
-    }
-    const shaderSnippet = exprCodeToWebGLShader(op.forward, subs);
-    let shader: string;
-    if (strided) {
-        shader = `
-        let outputIndex = global_id.x;
-        if (outputIndex >= parameters.size) {
-            return;
-        }
-        var i = outputIndex;
-        let outputIndex0 = u32(i / parameters.outputStrides0);
-        i = i % parameters.outputStrides0;
-        let outputIndex1 = u32(i / parameters.outputStrides1);
-        i = i % parameters.outputStrides1;
-        let outputIndex2 = u32(i / parameters.outputStrides2);
-        i = i % parameters.outputStrides2;
-        let outputIndex3 = i;
-        let inputIndex =
-            outputIndex0 * parameters.inputStrides0 +
-            outputIndex1 * parameters.inputStrides1 +
-            outputIndex2 * parameters.inputStrides2 +
-            outputIndex3;
-        let otherIndex =
-            outputIndex0 * parameters.otherStrides0 +
-            outputIndex1 * parameters.otherStrides1 +
-            outputIndex2 * parameters.otherStrides2 +
-            outputIndex3;
-        ${shaderSnippet};`;
-    }
-    else {
-        shader = `
-        let outputIndex = global_id.x;
-        if (outputIndex >= parameters.size) {
-            return;
-        }
-        let inputIndex = outputIndex;
-        let otherIndex = outputIndex;
-        ${shaderSnippet};`;
-    }
-    const inputs: KernelInputSpec[] = [];
-    if (!isOtherScalar) {
-        inputs.push({
-            name: "other",
-            shaderType: "array<f32>",
-        });
-    }
-    let outputName = "input";
-    if (!inplace) {
-        inputs.splice(0, 0, {
-            name: "input",
-            shaderType: "array<f32>",
-        });
-        outputName = "output";
-    }
-    let name = op.name;
-    if (isOtherScalar) {
-        name += "_scalar";
-    }
-    if (strided) {
-        name += "_strided";
-    }
-    if (inplace) {
-        name += "_";
-    }
-    return {
-        name: name,
-        config: [
-            {
-                name: "dtype",
-            },
-        ],
-        parameters: parameters,
-        inputs: inputs,
-        outputs: [
-            {
-                name: outputName,
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        shader: shader,
-    };
-}
-
-function outputGradientIndexCode(parameters: KernelParamSpec[], rank: number): string {
-    if (rank === 0) {
-        return "";
-    }
-    let code = "var outputGradRemaining = global_id.x; var outputGradIndex = 0u;";
-    for (let dim = rank - 1; dim >= 0; dim--) {
-        parameters.push(
-            { name: `outputGradShape${dim}`, shaderType: "u32" },
-            { name: `outputGradStride${dim}`, shaderType: "u32" }
-        );
-        code += `
-        let outputGradCoordinate${dim} = outputGradRemaining % parameters.outputGradShape${dim};
-        outputGradRemaining = u32(outputGradRemaining / parameters.outputGradShape${dim});
-        outputGradIndex = outputGradIndex + outputGradCoordinate${dim} * parameters.outputGradStride${dim};`;
-    }
-    return code;
-}
-
-function getBinaryGradKernelSpec(
-    op: BinaryOpSpec,
-    backward: ExprCode,
-    isOtherScalar: boolean,
-    outputGradRank: number = 0
-): KernelSpec {
-    const parameters: KernelParamSpec[] = [
-        {
-            name: "size",
-            shaderType: "u32",
-        },
-    ];
-    const subs: any = {
-        input: "input[global_id.x]",
-        inputGrad: "inputGrad[global_id.x]",
-        output: "output[global_id.x]",
-        outputGrad: outputGradRank === 0 ? "outputGrad[global_id.x]" : "outputGrad[outputGradIndex]",
-        other: "other[global_id.x]",
-        otherGrad: "otherGrad[global_id.x]",
-    };
-    if (isOtherScalar) {
-        subs.other = "parameters.other";
-        subs.otherGrad = "otherGrad";
-        parameters.push({
-            name: "other",
-            shaderType: "f32",
-        });
-    }
-    if (op.alpha !== undefined && op.alpha) {
-        parameters.push({
-            name: "alpha",
-            shaderType: "f32",
-        });
-        subs["alpha"] = "parameters.alpha";
-    }
-    const indexCode = outputGradientIndexCode(parameters, outputGradRank);
-    const ast = parseCode(backward);
-    const shaderAst = substituteIdentifiers(ast, subs);
-    const shaderSnippet = exprNodeToWebGLShader(shaderAst);
-    const shader = `
-        if (global_id.x >= parameters.size) {
-            return;
-        }
-        ${indexCode}
-        ${isOtherScalar? "var otherGrad = 0.0;" : ""}
-        ${shaderSnippet};`;
-    const inputs: KernelInputSpec[] = [
-        {
-            name: "input",
-            shaderType: "array<f32>",
-        }];
-    if (!isOtherScalar) {
-        inputs.push({
-            name: "other",
-            shaderType: "array<f32>",
-        });
-    }
-    inputs.push({
-            name: "outputGrad",
-            shaderType: "array<f32>",
-        });
-    const outputs: KernelOutputSpec[] = [
-        {
-            name: "inputGrad",
-            shaderType: "array<f32>",
-            size: "size",
-        }];
-    if (!isOtherScalar) {
-        outputs.push({
-            name: "otherGrad",
-            shaderType: "array<f32>",
-            size: "size",
-        });
-    }
-    return {
-        name: op.name + (isOtherScalar ? "_scalar" : "") +
-            (outputGradRank === 0 ? "" : `_strided${outputGradRank}`) + "_grad",
-        config: [
-            {
-                name: "dtype",
-            },
-        ],
-        parameters,
-        inputs,
-        outputs,
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        shader,
-    };
-}
-
-function getUnaryKernelSpec(op: UnaryOpSpec): KernelSpec {
-    const parameters: KernelParamSpec[] = [
-        {
-            name: "size",
-            shaderType: "u32",
-        },
-        // {
-        //     name: "strideX",
-        //     shaderType: "u32",
-        // },
-    ];
-    const subs: any = {
-        input: "input[index]",
-        output: "output[index]",
-    };
-    if (op.alpha !== undefined && op.alpha) {
-        parameters.push({
-            name: "alpha",
-            shaderType: "f32",
-        });
-        subs["alpha"] = "parameters.alpha";
-    }
-    const ast = parseCode(op.forward);
-    const shaderAst = substituteIdentifiers(ast, subs);
-    const shaderSnippet = exprNodeToWebGLShader(shaderAst);
-    const shader = `
-        var index = global_id.x;
-        if (index >= parameters.size) {
-            return;
-        }
-        ${shaderSnippet};`;
-    return {
-        name: op.name,
-        config: [
-            {
-                name: "dtype",
-            },
-        ],
-        parameters: parameters,
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "output",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        // workgroupCount: ["var sizeX = ceil(pow(size, 0.5));sizeX / 16", "var sizeX = ceil(pow(size, 0.5));ceil(size/sizeX) / 16", 1],
-        // workgroupCount: [1, 1, 1],
-        // workgroupVariables: [{name:"local_input", shaderType:["array<f32>", 256*8]}],
-        shader: shader,
-    };
-}
-
-function getUnaryInplaceKernelSpec(op: UnaryOpSpec): KernelSpec {
-    const parameters: KernelParamSpec[] = [
-        {
-            name: "size",
-            shaderType: "u32",
-        },
-    ];
-    const ast = parseCode(op.forward);
-    const subs: any = {
-        input: "input[global_id.x]",
-        output: "input[global_id.x]",
-    };
-    if (op.alpha !== undefined && op.alpha) {
-        parameters.push({
-            name: "alpha",
-            shaderType: "f32",
-        });
-        subs["alpha"] = "parameters.alpha";
-    }
-    const shaderAst = substituteIdentifiers(ast, subs);
-    const shaderSnippet = exprNodeToWebGLShader(shaderAst);
-    const shader = `
-        if (global_id.x >= parameters.size) {
-            return;
-        }
-        ${shaderSnippet};`;
-    return {
-        name: op.name + "_",
-        config: [
-            {
-                name: "dtype",
-            },
-        ],
-        parameters: parameters,
-        inputs: [],
-        outputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-                size: "size",
-            },
-        ],
-        workgroupSize: [256, 1, 1],
-        workgroupCount: ["size/256", 1, 1],
-        shader: shader,
-    };
-}
-
-function getUnaryGradKernelSpec(
-    op: UnaryOpSpec,
-    backward: ExprCode,
-    outputGradRank: number = 0
-): KernelSpec {
-    const parameters: KernelParamSpec[] = [
-        {
-            name: "size",
-            shaderType: "u32",
-        },
-    ];
-    const subs: any = {
-        input: "input[global_id.x]",
-        inputGrad: "inputGrad[global_id.x]",
-        output: "output[global_id.x]",
-        outputGrad: outputGradRank === 0 ? "outputGrad[global_id.x]" : "outputGrad[outputGradIndex]",
-    };
-    if (op.alpha !== undefined && op.alpha) {
-        parameters.push({
-            name: "alpha",
-            shaderType: "f32",
-        });
-        subs["alpha"] = "parameters.alpha";
-    }
-    const indexCode = outputGradientIndexCode(parameters, outputGradRank);
-    const ast = parseCode(backward);
-    const shaderAst = substituteIdentifiers(ast, subs);
-    const shaderSnippet = exprNodeToWebGLShader(shaderAst);
-    const shader = `
-        if (global_id.x >= parameters.size) {
-            return;
-        }
-        ${indexCode}
-        ${shaderSnippet};`;
-    return {
-        name: op.name + (outputGradRank === 0 ? "" : `_strided${outputGradRank}`) + "_grad",
-        config: [
-            {
-                name: "dtype",
-            },
-        ],
-        parameters: parameters,
-        inputs: [
-            {
-                name: "input",
-                shaderType: "array<f32>",
-            },
-            {
-                name: "outputGrad",
-                shaderType: "array<f32>",
-            },
-        ],
-        outputs: [
-            {
-                name: "inputGrad",
                 shaderType: "array<f32>",
                 size: "size",
             },

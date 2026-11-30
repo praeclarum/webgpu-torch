@@ -104,6 +104,118 @@ export function stridedShapeIsContiguous(stridedShape: StridedShape): boolean {
     return true;
 }
 
+/** The shape that `a` and `b` broadcast to, following PyTorch's rules. */
+export function broadcastShape(a: Shape, b: Shape): Shape {
+    const rank = Math.max(a.length, b.length);
+    const shape: Shape = new Array(rank);
+    for (let dim = 0; dim < rank; dim++) {
+        const aDim = dim - rank + a.length;
+        const bDim = dim - rank + b.length;
+        const aSize = aDim < 0 ? 1 : a[aDim];
+        const bSize = bDim < 0 ? 1 : b[bDim];
+        if (aSize !== bSize && aSize !== 1 && bSize !== 1) {
+            throw new Error(
+                `The size of tensor a (${aSize}) must match the size of tensor b (${bSize}) at non-singleton dimension ${dim}`
+            );
+        }
+        shape[dim] = aSize === 1 ? bSize : aSize;
+    }
+    return shape;
+}
+
+/** Maximum tensor rank supported by views and kernels. */
+export const maxRank = 8;
+
+/**
+ * How an elementwise kernel walks its operands.
+ *
+ * Elements are visited in the row-major order of the (contiguous) output.
+ * Size-1 dimensions are dropped and adjacent dimensions that are contiguous
+ * with each other in every operand are merged, so most views collapse to a
+ * low rank and fully contiguous operands collapse to a flat index.
+ */
+export interface ElementwiseLayout {
+    /** Iteration shape after dropping and merging dimensions. */
+    shape: Shape;
+    /** Strides of each operand over `shape`. Broadcast dimensions have stride 0. */
+    strides: Strides[];
+    size: number;
+    /** Every operand can be read at the flat output index. `shape` and `strides` are unused. */
+    contiguous: boolean;
+}
+
+/**
+ * Analyzes how `operands` are read when computing an elementwise result of
+ * `shape`. Each operand must broadcast to `shape`; it may also have extra
+ * leading dimensions of size 1.
+ */
+export function elementwiseLayout(shape: Shape, operands: StridedShape[]): ElementwiseLayout {
+    const rank = shape.length;
+    const size = shapeSize(shape);
+    let contiguous = true;
+    for (const operand of operands) {
+        const offset = rank - operand.shape.length;
+        for (let dim = 0; dim < operand.shape.length; dim++) {
+            const extent = dim + offset < 0 ? 1 : shape[dim + offset];
+            if (operand.shape[dim] !== extent) {
+                contiguous = false;
+                if (operand.shape[dim] !== 1) {
+                    throw new Error(
+                        `Shape [${operand.shape}] cannot be broadcast to [${shape}]`
+                    );
+                }
+            }
+        }
+        contiguous = contiguous &&
+            shapeSize(operand.shape) === size &&
+            stridedShapeIsContiguous(operand);
+    }
+    if (contiguous || size === 0) {
+        return { shape, strides: [], size, contiguous: true };
+    }
+    // Walk from the innermost dimension, merging each dimension into the
+    // one inside it when every operand steps over it seamlessly.
+    const mergedShape: number[] = [];
+    const mergedStrides: number[][] = operands.map(() => []);
+    for (let dim = rank - 1; dim >= 0; dim--) {
+        const extent = shape[dim];
+        if (extent === 1) {
+            continue;
+        }
+        const inner = mergedShape.length - 1;
+        let merge = inner >= 0;
+        for (let i = 0; merge && i < operands.length; i++) {
+            merge = operandStride(operands[i], rank, dim) ===
+                mergedShape[inner] * mergedStrides[i][inner];
+        }
+        if (merge) {
+            mergedShape[inner] *= extent;
+        } else {
+            mergedShape.push(extent);
+            for (let i = 0; i < operands.length; i++) {
+                mergedStrides[i].push(operandStride(operands[i], rank, dim));
+            }
+        }
+    }
+    mergedShape.reverse();
+    for (const strides of mergedStrides) {
+        strides.reverse();
+    }
+    if (mergedShape.length > maxRank) {
+        throw new Error(
+            `Elementwise operations support at most ${maxRank} dimensions; [${shape}] has ${mergedShape.length} that cannot be merged`
+        );
+    }
+    contiguous = mergedShape.length === 0 ||
+        (mergedShape.length === 1 && mergedStrides.every((s) => s[0] === 1));
+    return { shape: mergedShape, strides: mergedStrides, size, contiguous };
+}
+
+function operandStride(operand: StridedShape, rank: number, dim: number): number {
+    const operandDim = dim - rank + operand.shape.length;
+    return operandDim < 0 || operand.shape[operandDim] === 1 ? 0 : operand.strides[operandDim];
+}
+
 export function broadcastShapes(
     aInput: StridedShape,
     bInput: StridedShape

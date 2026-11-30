@@ -39,7 +39,7 @@ Everything lives flat in `src/`. Data flows through these layers, top to bottom:
 
 ## Dispatch
 
-Dispatch has one job: **given an op and its operands, select the fastest specialized kernel for their shapes and strides, and run it.** Ops and autograd functions say *what* to compute; dispatch decides *how*. It is being introduced in #47; until each family migrates, some selection still lives in older call sites. Move it into dispatch when you touch it.
+Dispatch has one job: **given an op and its operands, select the fastest specialized kernel for their shapes and strides, and run it.** Ops and autograd functions say *what* to compute; dispatch decides *how*. Elementwise ops have migrated: `elementwise`, `elementwiseInplace` and `elementwiseGrad` serve every op-table unary and binary op, and `sumTo` (`dispatch_reduce.ts`) sums broadcast gradients back to an operand's shape. Other families still select kernels in older call sites; move that selection into dispatch when you touch it.
 
 - **Only dispatch chooses kernels.** Ops, autograd functions and generated code never build kernel names, assemble kernel params, or call `runKernel` for built-in kernels. `Tensor.runKernel` itself stays: it is the public, composable primitive for running any kernel, and dispatch is built on it.
 - **Exactly four files, one per kernel family.** Do not add a fifth without the maintainer's agreement.
@@ -68,7 +68,7 @@ Dispatch has one job: **given an op and its operands, select the fastest special
 Rules:
 
 - Never hand-edit generated code. Change `op_table.ts`, `opgen.ts` or `scripts/codegen.ts`, rerun codegen, and commit the regenerated files.
-- `scripts/codegen.ts` and `scripts/testgen.ts` decide what to emit by matching kernel-name suffixes, so the naming scheme below is load-bearing.
+- `scripts/codegen.ts` and `scripts/testgen.ts` iterate the op table, not kernels. Generated code calls dispatch with the op name and never names a kernel.
 - Doc comments and the SVG plots in `web/plots/` (`scripts/plotgen.ts`) are also derived from the op table.
 
 ### Op spec fields
@@ -96,13 +96,15 @@ Op bodies are strings in a small C-like language parsed by `expr.ts`. It is deli
 
 | Op type | Kernels generated |
 | --- | --- |
-| unary `x` | `x`, `x_`, `x_grad` |
-| binary `x` | `x`, `x_`, `x_scalar`, `x_scalar_`, `x_strided`, `x_strided_`, `x_grad`, `x_scalar_grad` |
+| unary and binary `x` | `x[_scalar][_strided{R}][_grad][_]` for R in 1..8 (`_scalar` binary only; `_grad` never with `_`) |
 | reduction `x` | `x`, `x_dim`, `x_grad` |
 
-- Trailing `_` means in-place, as in PyTorch.
+- Names come only from `elementwiseKernelName` (`opgen.ts`), which dispatch also uses.
+- Trailing `_` means in-place, as in PyTorch. In-place and out-of-place variants of the same rank take identical parameters.
 - `_scalar` takes `other` as an `f32` parameter instead of a buffer.
-- `_strided` takes per-dimension strides for input, other and output as parameters and is used when an operand is not contiguous. Broadcast dimensions are expressed as stride `0`.
+- `_strided{R}` takes the rank-R merged shape (`shape1..shape{R-1}`; dimension 0 is implied by `size`) and a stride per dimension for each operand (`inputStride{d}`, `otherStride{d}`, `outputGradStride{d}`). Broadcast dimensions have stride `0`. The output is always contiguous, except in-place, which writes through the input's strides.
+- `_grad` of a binary op writes full-size (broadcast-shape) gradients for both operands; dispatch reduces them with `sumTo`.
+- `kernels_opgen.ts` also registers internal elementwise ops that are not public API, such as `copy` (a strided-to-contiguous copy).
 - `_dim` reduces along one dimension; `dim` and `maxdim` are config values baked into the shader.
 
 ### Rank limit and stride variants

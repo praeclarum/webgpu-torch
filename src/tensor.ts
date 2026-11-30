@@ -1,6 +1,6 @@
 import type { Device, Deviceish } from "./device";
 import { getDevice } from "./devices";
-import { Shape, Strides, broadcastShapes, defaultStrides, shapeSize, stridedShapeIsContiguous } from "./shape";
+import { Shape, Strides, defaultStrides, maxRank, shapeSize } from "./shape";
 import { ones } from "./factories";
 import { ATypedArray, Dtype, getDtype } from "./dtype";
 import {
@@ -17,7 +17,8 @@ import * as aops from "./ops_artisanal";
 import { TensorBase } from "./tensor_base";
 import { GraphNode, SourceNode, ComputedNode, GraphNodeOutputRef, GraphNodeOutputSpec, KernelNode, ViewNode } from "./graph";
 import { getSeed } from "./random";
-import { viewBackward, expandBackward, addGradients } from "./functions_artisanal";
+import { viewBackward, expandBackward } from "./functions_artisanal";
+import { elementwiseInplace } from "./dispatch_elementwise";
 
 export type MemoryFormat = "contiguousFormat" | "preserveFormat";
 
@@ -222,8 +223,8 @@ export class Tensor extends TensorBase {
     }
 
     withShape(shape: Shape, strides: Strides, backward: GradientFunction = viewBackward): Tensor {
-        if (shape.length > 8) {
-            throw new Error("Tensor views support at most 8 dimensions");
+        if (shape.length > maxRank) {
+            throw new Error(`Tensor views support at most ${maxRank} dimensions`);
         }
         if (shapeSize(shape) != shapeSize(this.shape)) {
             throw new Error(
@@ -253,16 +254,19 @@ export class Tensor extends TensorBase {
         const nodeRefCount = this._node.node.refCount;
         const lazy = nodeRefCount > 0;
         if (lazy) {
+            // Run out of place into a new contiguous node so tensors computed
+            // from the old node keep its value.
             const nameWithoutTrailing_ = name.endsWith("_") ? name.slice(0, -1) : name;
             const kernel = this.device.getKernel(nameWithoutTrailing_, config);
             const inputRefs = [this._node.addRef(), ...additionalInputs.map((t) => t._node.addRef())];
             const outputSpecs: GraphNodeOutputSpec[] = [{
                 shape: this.shape,
                 dtype: this.dtype,
-                strides: this.strides,
+                strides: defaultStrides(this.shape),
             }];
             const node = new KernelNode(kernel, inputRefs, params, outputSpecs);
             this._node = node.getOutputRef(0);
+            this._strides = outputSpecs[0].strides;
         }
         else {
             const kernel = this.device.getKernel(name, config);
@@ -383,7 +387,7 @@ export class Tensor extends TensorBase {
             grad = ones(1, this.dtype, this.device);
         }
         if (this.grad) {
-            this.grad = addGradients(this.grad, grad).eager();
+            this.grad = this.grad.add(grad).eager();
         } else {
             this.grad = grad.eager();
         }
@@ -409,8 +413,8 @@ export class Tensor extends TensorBase {
     }
 
     expand(shape: Shape): Tensor {
-        if (shape.length < this.ndim || shape.length > 8) {
-            throw new Error("Expand requires at least the input rank and at most 8 dimensions");
+        if (shape.length < this.ndim || shape.length > maxRank) {
+            throw new Error(`Expand requires at least the input rank and at most ${maxRank} dimensions`);
         }
         const newShape = shape.slice();
         const newStrides = Array(newShape.length).fill(0);
@@ -541,10 +545,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     abs_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("abs_", { dtype: this.dtype }, params);
+        return elementwiseInplace("abs", this);
     }
     /**
     * ![Plot of acos and its gradient](../../plots/acos.svg)
@@ -600,10 +601,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     acos_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("acos_", { dtype: this.dtype }, params);
+        return elementwiseInplace("acos", this);
     }
     /**
     * ![Plot of acosh and its gradient](../../plots/acosh.svg)
@@ -659,10 +657,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     acosh_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("acosh_", { dtype: this.dtype }, params);
+        return elementwiseInplace("acosh", this);
     }
     /**
     * Calculates:
@@ -698,46 +693,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     add_(other: number | Tensor, alpha?: number): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-                alpha: alpha ?? 1.0,
-            };
-            return this.runKernelInplace("add_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return this.runKernelInplace("add_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return this.runKernelInplace("add_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("add", this, other, alpha);
     }
     /**
     * ![Plot of asin and its gradient](../../plots/asin.svg)
@@ -793,10 +749,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     asin_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("asin_", { dtype: this.dtype }, params);
+        return elementwiseInplace("asin", this);
     }
     /**
     * ![Plot of asinh and its gradient](../../plots/asinh.svg)
@@ -852,10 +805,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     asinh_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("asinh_", { dtype: this.dtype }, params);
+        return elementwiseInplace("asinh", this);
     }
     /**
     * ![Plot of atan and its gradient](../../plots/atan.svg)
@@ -911,10 +861,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     atan_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("atan_", { dtype: this.dtype }, params);
+        return elementwiseInplace("atan", this);
     }
     /**
     * Calculates:
@@ -967,43 +914,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     atan2_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("atan2_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("atan2_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("atan2_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("atan2", this, other);
     }
     /**
     * ![Plot of ceil and its gradient](../../plots/ceil.svg)
@@ -1039,10 +950,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     ceil_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("ceil_", { dtype: this.dtype }, params);
+        return elementwiseInplace("ceil", this);
     }
     /**
     * Calculates:
@@ -1076,43 +984,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     copysign_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("copysign_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("copysign_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("copysign_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("copysign", this, other);
     }
     /**
     * ![Plot of cos and its gradient](../../plots/cos.svg)
@@ -1148,10 +1020,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     cos_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("cos_", { dtype: this.dtype }, params);
+        return elementwiseInplace("cos", this);
     }
     /**
     * ![Plot of cosh and its gradient](../../plots/cosh.svg)
@@ -1187,10 +1056,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     cosh_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("cosh_", { dtype: this.dtype }, params);
+        return elementwiseInplace("cosh", this);
     }
     /**
     * ![Plot of deg2rad and its gradient](../../plots/deg2rad.svg)
@@ -1226,10 +1092,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     deg2rad_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("deg2rad_", { dtype: this.dtype }, params);
+        return elementwiseInplace("deg2rad", this);
     }
     /**
     * Calculates:
@@ -1282,43 +1145,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     div_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("div_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("div_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("div_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("div", this, other);
     }
     /**
     * ![Plot of exp and its gradient](../../plots/exp.svg)
@@ -1354,10 +1181,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     exp_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("exp_", { dtype: this.dtype }, params);
+        return elementwiseInplace("exp", this);
     }
     /**
     * ![Plot of exp2 and its gradient](../../plots/exp2.svg)
@@ -1393,10 +1217,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     exp2_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("exp2_", { dtype: this.dtype }, params);
+        return elementwiseInplace("exp2", this);
     }
     /**
     * ![Plot of expm1 and its gradient](../../plots/expm1.svg)
@@ -1432,10 +1253,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     expm1_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("expm1_", { dtype: this.dtype }, params);
+        return elementwiseInplace("expm1", this);
     }
     /**
     * ![Plot of floor and its gradient](../../plots/floor.svg)
@@ -1471,10 +1289,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     floor_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("floor_", { dtype: this.dtype }, params);
+        return elementwiseInplace("floor", this);
     }
     /**
     * ![Plot of frac and its gradient](../../plots/frac.svg)
@@ -1510,10 +1325,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     frac_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("frac_", { dtype: this.dtype }, params);
+        return elementwiseInplace("frac", this);
     }
     /**
     * Calculates:
@@ -1547,43 +1359,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     hypot_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("hypot_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("hypot_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("hypot_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("hypot", this, other);
     }
     /**
     * Calculates:
@@ -1617,43 +1393,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     ldexp_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("ldexp_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("ldexp_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("ldexp_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("ldexp", this, other);
     }
     /**
     * ![Plot of log and its gradient](../../plots/log.svg)
@@ -1689,10 +1429,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     log_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("log_", { dtype: this.dtype }, params);
+        return elementwiseInplace("log", this);
     }
     /**
     * ![Plot of log10 and its gradient](../../plots/log10.svg)
@@ -1728,10 +1465,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     log10_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("log10_", { dtype: this.dtype }, params);
+        return elementwiseInplace("log10", this);
     }
     /**
     * ![Plot of log1p and its gradient](../../plots/log1p.svg)
@@ -1767,10 +1501,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     log1p_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("log1p_", { dtype: this.dtype }, params);
+        return elementwiseInplace("log1p", this);
     }
     /**
     * ![Plot of log2 and its gradient](../../plots/log2.svg)
@@ -1806,10 +1537,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     log2_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("log2_", { dtype: this.dtype }, params);
+        return elementwiseInplace("log2", this);
     }
     /**
     * Calculates:
@@ -1843,43 +1571,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     logaddexp_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("logaddexp_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("logaddexp_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("logaddexp_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("logaddexp", this, other);
     }
     /**
     * Calculates:
@@ -1913,43 +1605,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     logaddexp2_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("logaddexp2_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("logaddexp2_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("logaddexp2_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("logaddexp2", this, other);
     }
     /**
     * Calculates:
@@ -2002,43 +1658,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     mul_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("mul_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("mul_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("mul_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("mul", this, other);
     }
     /**
     * ![Plot of neg and its gradient](../../plots/neg.svg)
@@ -2094,10 +1714,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     neg_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("neg_", { dtype: this.dtype }, params);
+        return elementwiseInplace("neg", this);
     }
     /**
     * ![Plot of positive and its gradient](../../plots/positive.svg)
@@ -2133,10 +1750,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     positive_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("positive_", { dtype: this.dtype }, params);
+        return elementwiseInplace("positive", this);
     }
     /**
     * Calculates:
@@ -2176,43 +1790,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     pow_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("pow_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("pow_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("pow_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("pow", this, other);
     }
     /**
     * ![Plot of rad2deg and its gradient](../../plots/rad2deg.svg)
@@ -2248,10 +1826,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     rad2deg_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("rad2deg_", { dtype: this.dtype }, params);
+        return elementwiseInplace("rad2deg", this);
     }
     /**
     * ![Plot of reciprocal and its gradient](../../plots/reciprocal.svg)
@@ -2287,10 +1862,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     reciprocal_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("reciprocal_", { dtype: this.dtype }, params);
+        return elementwiseInplace("reciprocal", this);
     }
     /**
     * ![Plot of relu and its gradient](../../plots/relu.svg)
@@ -2326,10 +1898,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     relu_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("relu_", { dtype: this.dtype }, params);
+        return elementwiseInplace("relu", this);
     }
     /**
     * ![Plot of round and its gradient](../../plots/round.svg)
@@ -2365,10 +1934,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     round_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("round_", { dtype: this.dtype }, params);
+        return elementwiseInplace("round", this);
     }
     /**
     * ![Plot of rsqrt and its gradient](../../plots/rsqrt.svg)
@@ -2404,10 +1970,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     rsqrt_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("rsqrt_", { dtype: this.dtype }, params);
+        return elementwiseInplace("rsqrt", this);
     }
     /**
     * ![Plot of sigmoid and its gradient](../../plots/sigmoid.svg)
@@ -2443,10 +2006,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sigmoid_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sigmoid_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sigmoid", this);
     }
     /**
     * ![Plot of sign and its gradient](../../plots/sign.svg)
@@ -2482,10 +2042,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sign_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sign_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sign", this);
     }
     /**
     * ![Plot of silu and its gradient](../../plots/silu.svg)
@@ -2521,10 +2078,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     silu_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("silu_", { dtype: this.dtype }, params);
+        return elementwiseInplace("silu", this);
     }
     /**
     * ![Plot of sin and its gradient](../../plots/sin.svg)
@@ -2560,10 +2114,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sin_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sin_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sin", this);
     }
     /**
     * ![Plot of sinc and its gradient](../../plots/sinc.svg)
@@ -2599,10 +2150,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sinc_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sinc_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sinc", this);
     }
     /**
     * ![Plot of sinh and its gradient](../../plots/sinh.svg)
@@ -2638,10 +2186,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sinh_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sinh_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sinh", this);
     }
     /**
     * ![Plot of sqrt and its gradient](../../plots/sqrt.svg)
@@ -2677,10 +2222,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sqrt_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("sqrt_", { dtype: this.dtype }, params);
+        return elementwiseInplace("sqrt", this);
     }
     /**
     * ![Plot of square and its gradient](../../plots/square.svg)
@@ -2716,10 +2258,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     square_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("square_", { dtype: this.dtype }, params);
+        return elementwiseInplace("square", this);
     }
     /**
     * Calculates:
@@ -2775,46 +2314,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     sub_(other: number | Tensor, alpha?: number): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-                alpha: alpha ?? 1.0,
-            };
-            return this.runKernelInplace("sub_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return this.runKernelInplace("sub_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                    alpha: alpha ?? 1.0,
-                };
-                return this.runKernelInplace("sub_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("sub", this, other, alpha);
     }
     /**
     * ![Plot of tan and its gradient](../../plots/tan.svg)
@@ -2850,10 +2350,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     tan_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("tan_", { dtype: this.dtype }, params);
+        return elementwiseInplace("tan", this);
     }
     /**
     * ![Plot of tanh and its gradient](../../plots/tanh.svg)
@@ -2889,10 +2386,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     tanh_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("tanh_", { dtype: this.dtype }, params);
+        return elementwiseInplace("tanh", this);
     }
     /**
     * ![Plot of trunc and its gradient](../../plots/trunc.svg)
@@ -2948,10 +2442,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     trunc_(): Tensor {
-        const params = {
-            size: shapeSize(this.shape),
-        };
-        return this.runKernelInplace("trunc_", { dtype: this.dtype }, params);
+        return elementwiseInplace("trunc", this);
     }
     /**
     * Calculates:
@@ -2985,43 +2476,7 @@ export class Tensor extends TensorBase {
     * @returns the output tensor
     */
     xlogy_(other: number | Tensor): Tensor {
-        if (typeof other === "number") {
-            const params = {
-                size: shapeSize(this.shape),
-                other: other,
-            };
-            return this.runKernelInplace("xlogy_scalar_", { dtype: this.dtype }, params);
-        } else {
-            const broadcasted = broadcastShapes(this, other);
-            if (!stridedShapeIsContiguous(broadcasted.a) || !stridedShapeIsContiguous(broadcasted.b)) {
-                const inputDims = broadcasted.a.shape.length;
-                const otherDims = broadcasted.b.shape.length;
-                if (inputDims > 4 || otherDims > 4) {
-                    throw new Error("Broadcasting not supported for tensors with more than 4 dimensions");
-                }
-                const params = {
-                    inputStrides0: inputDims > 0 ? broadcasted.a.strides[0] : 0,
-                    otherStrides0: otherDims > 0 ? broadcasted.b.strides[0] : 0,
-                    outputStrides0: broadcasted.output.shape.length > 0 ? broadcasted.output.strides[0] : 1,
-                    inputStrides1: inputDims > 1 ? broadcasted.a.strides[1] : 0,
-                    otherStrides1: otherDims > 1 ? broadcasted.b.strides[1] : 0,
-                    outputStrides1: broadcasted.output.shape.length > 1 ? broadcasted.output.strides[1] : 1,
-                    inputStrides2: inputDims > 2 ? broadcasted.a.strides[2] : 0,
-                    otherStrides2: otherDims > 2 ? broadcasted.b.strides[2] : 0,
-                    outputStrides2: broadcasted.output.shape.length > 2 ? broadcasted.output.strides[2] : 1,
-                    inputStrides3: inputDims > 3 ? broadcasted.a.strides[3] : 0,
-                    otherStrides3: otherDims > 3 ? broadcasted.b.strides[3] : 0,
-                    outputStrides3: broadcasted.output.shape.length > 3 ? broadcasted.output.strides[3] : 1,
-                    size: shapeSize(broadcasted.output.shape),
-                };
-                return this.runKernelInplace("xlogy_strided_", { dtype: this.dtype }, params, other);
-            } else {
-                const params = {
-                    size: shapeSize(this.shape),
-                };
-                return this.runKernelInplace("xlogy_", { dtype: this.dtype }, params, other);
-            }
-        }
+        return elementwiseInplace("xlogy", this, other);
     }
     /**
     * Calculates:

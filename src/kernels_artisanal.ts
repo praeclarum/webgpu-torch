@@ -1,4 +1,5 @@
 import { KernelSpec } from "./kernel";
+import { maxRank } from "./shape";
 
 /**
  * 2D convolution over NCHW input and OIHW weight.
@@ -523,3 +524,57 @@ export const kernels: { [name: string]: KernelSpec } = {
     `
     }
 };
+
+/**
+ * `sum_to_{rank}` sums a strided rank-`rank` input over its broadcast
+ * dimensions, producing a contiguous output. For each dimension `d`:
+ * `shape{d}` is the output extent (1 where reduced), `reduceShape{d}` is the
+ * input extent where reduced (1 elsewhere), and `stride{d}` is the input stride.
+ */
+for (let rank = 1; rank <= maxRank; rank++) {
+    const parameters: KernelSpec["parameters"] = [
+        { name: "size", shaderType: "u32" },
+        { name: "reduceSize", shaderType: "u32" },
+    ];
+    let indexCode = "";
+    let reduceCode = "";
+    for (let dim = rank - 1; dim >= 0; dim--) {
+        parameters.push(
+            { name: `shape${dim}`, shaderType: "u32" },
+            { name: `reduceShape${dim}`, shaderType: "u32" },
+            { name: `stride${dim}`, shaderType: "u32" }
+        );
+        indexCode += `
+    inputIndex = inputIndex + (remaining % parameters.shape${dim}) * parameters.stride${dim};
+    remaining = u32(remaining / parameters.shape${dim});`;
+        reduceCode += `
+        reduceIndex = reduceIndex + (reduction % parameters.reduceShape${dim}) * parameters.stride${dim};
+        reduction = u32(reduction / parameters.reduceShape${dim});`;
+    }
+    const name = `sum_to_${rank}`;
+    kernels[name] = {
+        name,
+        config: [],
+        parameters,
+        inputs: [{ name: "input", shaderType: "array<f32>" }],
+        outputs: [{ name: "output", shaderType: "array<f32>", size: "size" }],
+        workgroupSize: [256, 1, 1],
+        workgroupCount: ["size / 256", 1, 1],
+        shader: `
+    let index = global_id.x;
+    if (index >= parameters.size) {
+        return;
+    }
+    var remaining = index;
+    var inputIndex = 0u;
+    ${indexCode}
+    var value = 0.0;
+    for (var r = 0u; r < parameters.reduceSize; r++) {
+        var reduction = r;
+        var reduceIndex = inputIndex;
+        ${reduceCode}
+        value = value + input[reduceIndex];
+    }
+    output[index] = value;`,
+    };
+}
