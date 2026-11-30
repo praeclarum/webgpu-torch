@@ -14,6 +14,11 @@ const unaryTestValues = [
 const binaryTestValues = [
     -0.5, 0.0, 0.3
 ];
+/** Extra [input, other] pairs at the edges of an op's domain. */
+const binaryEdgeTestValues: { [opName: string]: [number, number][] } = {
+    pow: [[0, 1], [0, 2], [0, -1], [-2, 3], [-2, 0], [-2, 0.5], [2, 0]],
+    atan2: [[0, -1], [1, 0], [0, 1], [-1, 0]],
+};
 
 const selectedOps = process.argv.slice(2);
 for (const name of selectedOps) {
@@ -275,6 +280,9 @@ function writePythonTests() {
                     w.writeLine(`test_${kernelName}_value([${v1}], [${v2}], ${scalar?'True':'False'})`);
                     i++;
                 }
+            }
+            for (const [v1, v2] of binaryEdgeTestValues[opName] ?? []) {
+                w.writeLine(`test_${kernelName}_value([${v1}], [${v2}], False)`);
             }
             if (hasAlpha) {
                 for (const alpha of ["None", "0.0", "2.0", "-3.0"]) {

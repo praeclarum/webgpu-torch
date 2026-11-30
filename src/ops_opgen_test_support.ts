@@ -27,12 +27,7 @@ function compareArrays(x: TensorArrayData|number, expected: TestArrayData, preci
         const expectedValue = expected[i];
         if (typeof expectedValue == "number") {
             expect(typeof actual).toEqual("number");
-            if (deviceType === "cpu" && expectedValue === 0 && (actual === -Infinity || Number.isNaN(actual))) {
-                // OK
-            }
-            else {
-                expect(actual).toBeCloseTo(expectedValue, precision);
-            }
+            expect(actual).toBeCloseTo(expectedValue, precision);
         }
         else if (typeof expectedValue == "string") {
             if (expectedValue == "NaN") {

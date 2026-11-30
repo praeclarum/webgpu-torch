@@ -59,8 +59,9 @@ export const registry: AnOpSpec[] = [
         name: "atan2",
         aliases: ["arctan2"],
         type: "binary",
-        forward: "output = atan2(input, other)",
-        backward: "inputGrad = outputGrad * other / (input * input + other * other); otherGrad = -outputGrad * input / (input * input + other * other)",
+        // WGSL leaves atan2(0, 0) undefined; PyTorch gives 0 with 0 gradients.
+        forward: "output = input == 0.0 && other == 0.0 ? 0.0 : atan2(input, other)",
+        backward: "var denom = input * input + other * other; inputGrad = denom == 0.0 ? 0.0 : outputGrad * other / denom; otherGrad = denom == 0.0 ? 0.0 : -outputGrad * input / denom",
     },
     // bitwise_not: integral or boolean type
     // bitwise_and: integral or boolean type
@@ -236,11 +237,14 @@ export const registry: AnOpSpec[] = [
         name: "pow",
         type: "binary",
         // forward: "output = pow(input, other)",
-        forward: `output = input >= 0 || fract(other) != 0 ? pow(input, other) :
+        // WGSL leaves pow(0, 0) undefined (it is NaN on Metal), so exponents
+        // of 0 are special-cased, and the gradients follow PyTorch's
+        // pow_backward and pow_backward_exponent.
+        forward: `output = other == 0.0 ? 1.0 : input >= 0 || fract(other) != 0 ? pow(input, other) :
             pow(-input, other) * ((i32(other) & 1) != 0 ? -1f : 1f)`,
-        backward: `inputGrad = input >= 0 || fract(other) != 0 ? outputGrad * other * pow(input, other - 1.0) :
+        backward: `inputGrad = other == 0.0 ? 0.0 : input >= 0 || fract(other) != 0 ? outputGrad * other * (other == 1.0 ? 1.0 : pow(input, other - 1.0)) :
             outputGrad * other * pow(-input, other - 1) * ((i32(other - 1) & 1) != 0 ? -1f : 1f);
-        otherGrad = outputGrad * pow(input, other) * log(input)`,
+        otherGrad = input == 0.0 && other >= 0.0 ? 0.0 : outputGrad * pow(input, other) * log(input)`,
     },
     // quantized_batch_norm: quantization
     // quantized_max_pool1d: quantization
@@ -368,7 +372,7 @@ export const registry: AnOpSpec[] = [
         name: "xlogy",
         type: "binary",
         forward: "output = input == 0.0 ? 0.0 : input * log(other)",
-        backward: "inputGrad = input == 0.0 ? 0.0 : outputGrad * log(other); otherGrad = input == 0.0 ? 0.0 : outputGrad * (input / other);",
+        backward: "inputGrad = input == 0.0 && other <= 0.0 ? 0.0 : outputGrad * log(other); otherGrad = outputGrad * input / other;",
     },
     // === Math operations / Reduction Ops ===
     // argmax: indices
