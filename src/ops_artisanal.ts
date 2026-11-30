@@ -15,11 +15,12 @@ import {
     validateDimLength,
     canonicalizeDim,
     computeViewStrides,
+    stridedShapeIsDense,
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
 import { GatherFunction, LinearFunction, MatmulFunction, transposeBackward } from "./functions_artisanal";
-import { copy } from "./dispatch_elementwise";
+import { elementwise } from "./dispatch_elementwise";
 
 export function cat(inputs: Tensor[], dim: number): Tensor {
     throw new Error("cat not implemented yet");
@@ -38,7 +39,18 @@ export function clone(
         throw new Error("clone gradient not supported yet");
         // return CloneFunction.apply(input);
     }
-    return copy(input, memoryFormat);
+    if (input.dtype !== "float32") {
+        throw new Error(`clone only supports float32 tensors, got ${input.dtype}`);
+    }
+    if (memoryFormat !== "preserveFormat" && memoryFormat !== "contiguousFormat") {
+        throw new Error(`Unsupported clone memory format: ${memoryFormat}`);
+    }
+    if (memoryFormat === "contiguousFormat" || input.isContiguous || !stridedShapeIsDense(input)) {
+        return elementwise("copy", input);
+    }
+    // A dense permuted layout is copied as flat storage and keeps its strides.
+    const storageSize = shapeSize(input.shape);
+    return elementwise("copy", input.withShape([storageSize], [1])).withShape(input.shape, input.strides);
 }
 
 /**
