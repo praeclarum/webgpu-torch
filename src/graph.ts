@@ -26,10 +26,6 @@ export class GraphNodeOutputRef {
         this.node = node;
         this.outputIndex = outputIndex;
     }
-    addRef(): GraphNodeOutputRef {
-        this.node.addRef();
-        return this;
-    }
 }
 
 export abstract class GraphNode {
@@ -37,8 +33,23 @@ export abstract class GraphNode {
     readonly id: NodeId;
     private readonly _outputRefs: GraphNodeOutputRef[] = [];
     private _refCount = 0;
+    private _pendingReaders = 0;
+    /** The number of graph nodes, kernels and views, that consume this node's outputs. */
     get refCount(): number {
         return this._refCount;
+    }
+    /** The node that owns the storage of this node's outputs. Views share their input's storage. */
+    get storageOwner(): GraphNode {
+        return this;
+    }
+    /**
+     * The number of kernels that read this node's storage, directly or
+     * through views, and have not kept their results. While it is nonzero,
+     * writing the storage in place would change what those kernels compute.
+     * Only meaningful on a storage owner.
+     */
+    get pendingReaders(): number {
+        return this._pendingReaders;
     }
     abstract get device(): Device;
     abstract get inputs(): GraphNodeOutputRef[];
@@ -64,6 +75,9 @@ export abstract class GraphNode {
     }
     addRef(): void {
         this._refCount++;
+    }
+    addPendingReader(delta: 1 | -1): void {
+        this._pendingReaders += delta;
     }
 }
 
@@ -123,6 +137,9 @@ export abstract class ComputedNode extends GraphNode {
         super();
         this.inputs = inputs;
         this.outputs = outputs;
+        for (const input of inputs) {
+            input.node.addRef();
+        }
     }
     eager(): void {
         if (this._storages === null) {
@@ -147,6 +164,9 @@ export class ViewNode extends ComputedNode {
     }
     get storages(): UntypedStorage[] {
         return [this.inputs[0].node.storages[this.inputs[0].outputIndex]];
+    }
+    get storageOwner(): GraphNode {
+        return this.inputs[0].node.storageOwner;
     }
     constructor(input: GraphNodeOutputRef, shape: Shape, strides: Strides) {
         super([input], [{ shape, strides, dtype: input.dtype }]);
@@ -179,6 +199,17 @@ export class KernelNode extends ComputedNode {
         }
         this.kernel = kernel;
         this.params = params;
+        for (const input of inputs) {
+            input.node.storageOwner.addPendingReader(1);
+        }
+    }
+    setStorages(storages: UntypedStorage[]) {
+        if (!this.storageAvailable) {
+            for (const input of this.inputs) {
+                input.node.storageOwner.addPendingReader(-1);
+            }
+        }
+        super.setStorages(storages);
     }
     runNode(
         inputs: UntypedStorage[],
