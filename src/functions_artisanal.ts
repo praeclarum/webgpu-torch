@@ -6,10 +6,11 @@ import {
     GradientFunctionOutput,
 } from "./autograd";
 import { matmul, narrow, transpose } from "./ops_artisanal";
-import { Shape, StridedView, computeViewStrides, defaultStrides } from "./shape";
+import { Shape, StridedView, Strides, computeViewStrides, defaultStrides, shapeSize, shapesAreEqual } from "./shape";
 import { elementwise } from "./dispatch_elementwise";
+import { gather as dispatchGather, indexAdd, indexMap, scatter } from "./dispatch_index";
 import { matmul as dispatchMatmul } from "./dispatch_matmul";
-import { sumTo } from "./dispatch_reduce";
+import { reduce, sumTo } from "./dispatch_reduce";
 import { empty, zeros } from "./factories";
 import type { Tensor } from "./tensor";
 
@@ -100,36 +101,282 @@ function isShapeSkippedByCat(shape: Shape): boolean {
     return shape.length === 1 && shape[0] === 0;
 }
 
+/** Zeros of `shape` as a view of a single zero, which kernels read through stride 0. */
+function zerosView(shape: Shape, like: Tensor): Tensor {
+    return zeros([], like.dtype, like.device).expand(shape);
+}
+
+/** `grad`, of a prefix of `shape` (as `narrow` from 0 along each dim takes), zero-padded to `shape`. */
+function padTo(grad: Tensor, shape: Shape): Tensor {
+    if (shapesAreEqual(grad.shape, shape)) {
+        return grad;
+    }
+    const padded = zeros(shape, grad.dtype, grad.device);
+    padded.withView({ shape: grad.shape, strides: padded.strides, storageOffset: 0 }, viewBackward).copy_(grad);
+    return padded;
+}
+
+/** `src` viewed as its first elements of `shape` along each dim, which must fit. */
+export function prefixView(src: Tensor, shape: Shape): Tensor {
+    if (shapesAreEqual(src.shape, shape)) {
+        return src;
+    }
+    return src.withView({ shape, strides: src.strides, storageOffset: src.storageOffset }, viewBackward);
+}
+
+/**
+ * Inputs are `[input, dim, index]`, validated, with a canonical `dim`. The
+ * gradient scatter-adds the output's gradient into zeros of the input's
+ * shape.
+ */
 export class GatherFunction extends AutoFunction {
     static forward(inputs: FunctionInput[]): Tensor {
-        let [input, dim, index] = inputs as [Tensor, number, Tensor];
-        if (dim < 0) {
-            dim += input.shape.length;
-        }
-        const rank = input.shape.length;
-        if (index.shape.length !== rank) {
-            throw new Error(`Index shape ${index.shape} does not match input shape ${input.shape}`);
-        }
-        const outputShape = index.shape.slice();
-        return input.runKernel("gather", {dtype: input.dtype}, {dim}, [outputShape], index)[0];
-    }
-    static setupContext(
-        ctx: GradientContext,
-        inputs: FunctionInput[],
-        output: Tensor
-    ) {
         const [input, dim, index] = inputs as [Tensor, number, Tensor];
-        ctx.saveForBackward(input, index);
+        return dispatchGather(input, dim, index);
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [input, dim, index] = inputs as [Tensor, number, Tensor];
+        ctx.saveForBackward(index);
         ctx.dim = dim;
+        ctx.shape = input.shape;
     }
-    static backward(
-        ctx: GradientContext,
-        gradOutput: Tensor
-    ): GradientFunctionOutput[] {
-        const [input, index] = ctx.savedTensors;
-        const dim: number = ctx.dim;
-        throw new Error("Gather backward not implemented");
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [index] = ctx.savedTensors;
+        const inputGrad = scatter("scatterAdd", zerosView(ctx.shape, outputGrad), ctx.dim, index, outputGrad, { inplace: false });
+        return [inputGrad, null, null];
     }
+}
+
+/**
+ * `index` expanded to `input`'s shape with `dim` replaced by its length:
+ * each slice along the other dims reads the same index entries.
+ */
+function expandIndex(index: Tensor, shape: Shape, dim: number): Tensor {
+    const expandedShape = shape.slice();
+    expandedShape[dim] = index.shape[0];
+    const strides = shape.map((_, d) => (d === dim ? index.strides[0] : 0));
+    return index.withView({ shape: expandedShape, strides, storageOffset: index.storageOffset }, viewBackward);
+}
+
+/**
+ * Inputs are `[input, dim, index]` with a canonical `dim` and a 1D
+ * `index`. Gathers through the index expanded along the other dims, so
+ * contiguous slices are copied as rows; the gradient adds the output's
+ * slices into zeros at the index.
+ */
+export class IndexSelectFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, dim, index] = inputs as [Tensor, number, Tensor];
+        return dispatchGather(input, dim, expandIndex(index, input.shape, dim));
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [input, dim, index] = inputs as [Tensor, number, Tensor];
+        ctx.saveForBackward(index);
+        ctx.dim = dim;
+        ctx.shape = input.shape;
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [index] = ctx.savedTensors;
+        const inputGrad = indexAdd(zerosView(ctx.shape, outputGrad), ctx.dim, index, outputGrad, { inplace: false });
+        return [inputGrad, null, null];
+    }
+}
+
+/**
+ * Inputs are `[weight, index, paddingIdx]`: a 2D weight, an index of any
+ * shape `S` with at least one dim, and a canonical padding index or
+ * undefined. The output, of shape `S` plus the embedding dim, gathers rows
+ * of the weight in place through a view of it expanded along `S`'s inner
+ * dims, so the index is never copied whatever its strides, and each row
+ * is a row copy. The gradient adds the output's rows into zeros at the
+ * index, skipping `paddingIdx`.
+ */
+export class EmbeddingFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [weight, index] = inputs as [Tensor, Tensor];
+        const rank = index.ndim;
+        const weightView = weight.withView({
+            shape: [weight.shape[0], ...index.shape.slice(1), weight.shape[1]],
+            strides: [weight.strides[0], ...Array(rank - 1).fill(0), weight.strides[1]],
+            storageOffset: weight.storageOffset,
+        }, viewBackward);
+        const indexView = index.withView({
+            shape: [...index.shape, weight.shape[1]],
+            strides: [...index.strides, 0],
+            storageOffset: index.storageOffset,
+        }, viewBackward);
+        return dispatchGather(weightView, 0, indexView);
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [weight, index, paddingIdx] = inputs as [Tensor, Tensor, number | undefined];
+        ctx.saveForBackward(index);
+        ctx.shape = weight.shape;
+        ctx.paddingIdx = paddingIdx;
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [index] = ctx.savedTensors;
+        const weightGrad = indexAdd(zerosView(ctx.shape, outputGrad), 0, index, outputGrad, {
+            inplace: false,
+            ignoreIndex: ctx.paddingIdx,
+        });
+        return [weightGrad, null, null];
+    }
+}
+
+/**
+ * Inputs are `[input, dim, index, src]`, validated, with a canonical `dim`;
+ * `src` is a tensor or a number. The input's gradient is the output's with
+ * the scattered positions zeroed; `src`'s gathers the output's gradient.
+ * Indices must be unique for the gradient to be meaningful, as in PyTorch.
+ */
+export class ScatterFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, dim, index, src] = inputs as [Tensor, number, Tensor, Tensor | number];
+        const source = typeof src === "number" ? src : prefixView(src, index.shape);
+        return scatter("scatter", input, dim, index, source, { inplace: false });
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [input, dim, index, src] = inputs as [Tensor, number, Tensor, Tensor | number];
+        ctx.saveForBackward(index);
+        ctx.dim = dim;
+        ctx.srcShape = typeof src === "number" ? null : src.shape;
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [index] = ctx.savedTensors;
+        const inputGrad = ctx.needsInputGradient[0]
+            ? scatter("scatter", outputGrad, ctx.dim, index, 0, { inplace: false })
+            : null;
+        const srcGrad = ctx.needsInputGradient[3] && ctx.srcShape !== null
+            ? padTo(dispatchGather(outputGrad, ctx.dim, index), ctx.srcShape)
+            : null;
+        return [inputGrad, null, null, srcGrad];
+    }
+}
+
+/**
+ * Inputs are `[input, dim, index, src]`, validated, with a canonical `dim`.
+ * The input's gradient is the output's; `src`'s gathers the output's
+ * gradient.
+ */
+export class ScatterAddFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, dim, index, src] = inputs as [Tensor, number, Tensor, Tensor];
+        return scatter("scatterAdd", input, dim, index, prefixView(src, index.shape), { inplace: false });
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        const [input, dim, index, src] = inputs as [Tensor, number, Tensor, Tensor];
+        ctx.saveForBackward(index);
+        ctx.dim = dim;
+        ctx.srcShape = src.shape;
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const [index] = ctx.savedTensors;
+        const srcGrad = ctx.needsInputGradient[3]
+            ? padTo(dispatchGather(outputGrad, ctx.dim, index), ctx.srcShape)
+            : null;
+        return [outputGrad, null, null, srcGrad];
+    }
+}
+
+/** Inputs are `[input, dims]` with canonical, distinct dims. The gradient is flipped back. */
+export class FlipFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, dims] = inputs as [Tensor, number[]];
+        return indexMap("flip", input, dims);
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        ctx.dims = inputs[1];
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        return [indexMap("flip", outputGrad, ctx.dims), null];
+    }
+}
+
+/**
+ * Inputs are `[input, shifts, dims]` with canonical dims, one shift per dim,
+ * or no dims and one shift to roll the flattened tensor. The gradient is
+ * rolled back.
+ */
+export class RollFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, shifts, dims] = inputs as [Tensor, number[], number[]];
+        return indexMap("roll", input, dims, shifts);
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        ctx.shifts = inputs[1];
+        ctx.dims = inputs[2];
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const shifts: number[] = ctx.shifts;
+        return [indexMap("roll", outputGrad, ctx.dims, shifts.map((shift) => -shift)), null, null];
+    }
+}
+
+/** A contiguous copy; the gradient passes straight through. */
+export class ContiguousFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        return elementwise("copy", inputs[0] as Tensor);
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {}
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        return [outputGrad];
+    }
+}
+
+/**
+ * How `repeat` and `repeatInterleave` copy their input: `view` maps it to
+ * an expanded view whose dims are `groups.flat()`, which is copied once and
+ * viewed with each group merged into one output dim. The gradient splits
+ * each of the output gradient's dims into its group (a view) and sums the
+ * expanded dims, `sumDims` of `groups.flat()`, in one reduction.
+ */
+export interface RepeatPlan {
+    view: (input: StridedView) => StridedView;
+    groups: Shape[];
+    sumDims: number[];
+}
+
+/** Inputs are `[input, plan]`, a `RepeatPlan`. */
+export class RepeatFunction extends AutoFunction {
+    static forward(inputs: FunctionInput[]): Tensor {
+        const [input, plan] = inputs as [Tensor, RepeatPlan];
+        const copy = elementwise("copy", input.withView(plan.view(input), viewBackward));
+        const shape = plan.groups.map(shapeSize);
+        return copy.withShape(shape, defaultStrides(shape));
+    }
+    static setupContext(ctx: GradientContext, inputs: FunctionInput[], output: Tensor) {
+        ctx.plan = inputs[1];
+        ctx.shape = (inputs[0] as Tensor).shape;
+    }
+    static backward(ctx: GradientContext, outputGrad: Tensor): GradientFunctionOutput[] {
+        const plan: RepeatPlan = ctx.plan;
+        const shape: Shape = ctx.shape;
+        if (outputGrad.numel() === 0) {
+            return [zeros(shape, outputGrad.dtype, outputGrad.device), null];
+        }
+        const grad = outputGrad.withView(splitView(outputGrad, plan.groups), viewBackward);
+        if (plan.sumDims.length === 0) {
+            const strides = computeViewStrides(grad, shape);
+            return [strides !== null ? grad.withShape(shape, strides) : elementwise("copy", grad).withShape(shape, defaultStrides(shape)), null];
+        }
+        const summed = reduce("sum", grad, plan.sumDims);
+        return [summed.withShape(shape, defaultStrides(shape)), null];
+    }
+}
+
+/** The view of `input` with each dim split into the dims of its group, outermost first. */
+function splitView(input: StridedView, groups: Shape[]): StridedView {
+    const strides: Strides = [];
+    groups.forEach((group, dim) => {
+        let stride = input.strides[dim];
+        const groupStrides: Strides = [];
+        for (let i = group.length - 1; i >= 0; i--) {
+            groupStrides[i] = stride;
+            stride *= group[i];
+        }
+        strides.push(...groupStrides);
+    });
+    return { shape: groups.flat(), strides, storageOffset: input.storageOffset };
 }
 
 export class LinearFunction extends AutoFunction {

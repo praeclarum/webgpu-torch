@@ -53,7 +53,7 @@ export class DeviceWebGPU extends Device {
         const buffer = this._device.createBuffer({
             mappedAtCreation: true,
             size: alignedByteSize,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         });
         const arrayBuffer = buffer.getMappedRange();
         const array = dtypedBufferToTypedArray(dtype, arrayBuffer);
@@ -66,7 +66,7 @@ export class DeviceWebGPU extends Device {
         const buffer = this._device.createBuffer({
             mappedAtCreation: false,
             size: alignedByteSize,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         });
         return new GPUBufferStorage(buffer, this);
     }
@@ -75,7 +75,7 @@ export class DeviceWebGPU extends Device {
         const buffer = this._device.createBuffer({
             mappedAtCreation: false,
             size: byteSize,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
         });
         const minOrder = Math.ceil(Math.log2(this.gpuDevice.limits.minStorageBufferOffsetAlignment));
         return new BufferHeap<GPUBuffer>(buffer, byteSize, minOrder);

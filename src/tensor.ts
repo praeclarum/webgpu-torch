@@ -462,9 +462,101 @@ export class Tensor extends TensorBase {
     flatten(startDim: number = 0, endDim: number = -1): Tensor {
         return aops.flatten(this, startDim, endDim);
     }
-    /** Gathers values along an axis specified by dim. */
+    broadcastTo(shape: Shape): Tensor {
+        return aops.broadcastTo(this, shape);
+    }
+    /**
+     * This tensor when it is contiguous, at any storage offset, without a
+     * dispatch; otherwise a contiguous copy. See `contiguous`.
+     */
+    contiguous(memoryFormat: MemoryFormat = "contiguousFormat"): Tensor {
+        return aops.contiguous(this, memoryFormat);
+    }
+    expandAs(other: Tensor): Tensor {
+        return aops.expandAs(this, other);
+    }
+    /** A copy reversed along each of `dims`; see `flip`. */
+    flip(dims: readonly number[]): Tensor;
+    flip(...dims: number[]): Tensor;
+    flip(...dims: (number | readonly number[])[]): Tensor {
+        return aops.flip(this, ...(dims as number[]));
+    }
+    /**
+     * Gathers values along `dim` at the int32 `index`; see `gather`.
+     * Out-of-range indices read 0.
+     */
     gather(dim: number, index: Tensor): Tensor {
         return aops.gather(this, dim, index);
+    }
+    /**
+     * The slices along `dim` at the int32 1D `index`; see `indexSelect`.
+     * Out-of-range indices read 0.
+     */
+    indexSelect(dim: number, index: Tensor): Tensor {
+        return aops.indexSelect(this, dim, index);
+    }
+    moveaxis(source: number | readonly number[], destination: number | readonly number[]): Tensor {
+        return aops.moveaxis(this, source, destination);
+    }
+    /** A view with the dims in `source` moved to `destination`; see `movedim`. */
+    movedim(source: number | readonly number[], destination: number | readonly number[]): Tensor {
+        return aops.movedim(this, source, destination);
+    }
+    /** A view with the dims reordered; see `permute`. */
+    permute(dims: readonly number[]): Tensor;
+    permute(...dims: number[]): Tensor;
+    permute(...dims: (number | readonly number[])[]): Tensor {
+        return aops.permute(this, ...(dims as number[]));
+    }
+    /** This tensor repeated along each dim; see `repeat`. */
+    repeat(sizes: readonly number[]): Tensor;
+    repeat(...sizes: number[]): Tensor;
+    repeat(...sizes: (number | readonly number[])[]): Tensor {
+        return aops.repeat(this, ...(sizes as number[]));
+    }
+    /** Each element repeated `repeats` times along `dim`; see `repeatInterleave`. */
+    repeatInterleave(repeats: number, dim?: number): Tensor {
+        return aops.repeatInterleave(this, repeats, dim);
+    }
+    /** A copy with elements shifted along `dims`, wrapping around; see `roll`. */
+    roll(shifts: number | readonly number[], dims?: number | readonly number[]): Tensor {
+        return aops.roll(this, shifts, dims);
+    }
+    /**
+     * A copy with `src` written along `dim` at the int32 `index`; see
+     * `scatter`. Out-of-range indices are skipped.
+     */
+    scatter(dim: number, index: Tensor, src: Tensor | number): Tensor {
+        return aops.scatter(this, dim, index, src);
+    }
+    /** Writes `src` along `dim` at the int32 `index` in place; see `scatter`. */
+    scatter_(dim: number, index: Tensor, src: Tensor | number): Tensor {
+        return aops.scatter_(this, dim, index, src);
+    }
+    /**
+     * A copy with `src` added along `dim` at the int32 `index`,
+     * deterministically; see `scatterAdd`. Out-of-range indices are skipped.
+     */
+    scatterAdd(dim: number, index: Tensor, src: Tensor): Tensor {
+        return aops.scatterAdd(this, dim, index, src);
+    }
+    /** Adds `src` along `dim` at the int32 `index` in place; see `scatterAdd`. */
+    scatterAdd_(dim: number, index: Tensor, src: Tensor): Tensor {
+        return aops.scatterAdd_(this, dim, index, src);
+    }
+    swapaxes(axis0: number, axis1: number): Tensor {
+        return aops.swapaxes(this, axis0, axis1);
+    }
+    swapdims(dim0: number, dim1: number): Tensor {
+        return aops.swapdims(this, dim0, dim1);
+    }
+    /** This tensor repeated along each dim, with sizes padded with leading 1s; see `tile`. */
+    tile(dims: readonly number[]): Tensor {
+        return aops.tile(this, dims);
+    }
+    /** A view with `dim` split into dims of `sizes`; see `unflatten`. */
+    unflatten(dim: number, sizes: readonly number[]): Tensor {
+        return aops.unflatten(this, dim, sizes);
     }
     /**
      * Indexes this tensor like Python's `x[indices]` with basic indexing, which

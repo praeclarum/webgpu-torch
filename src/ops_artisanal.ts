@@ -5,6 +5,7 @@ import type { Dtype } from "./dtype";
 import {
     contiguousStridedShape,
     defaultStrides,
+    maxRank,
     shapesAreEqual,
     type Shape,
     type StridedShape,
@@ -22,7 +23,9 @@ import {
     diagonalView,
     indexView,
     narrowView,
+    permuteView,
     selectView,
+    unflattenView,
     sliceRange,
     sliceView,
     stridedShapeIsContiguous,
@@ -33,14 +36,26 @@ import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
 import {
     CatFunction,
+    ContiguousFunction,
+    EmbeddingFunction,
+    FlipFunction,
     GatherFunction,
+    IndexSelectFunction,
     LinearFunction,
     MatmulFunction,
+    RepeatFunction,
+    type RepeatPlan,
+    RollFunction,
+    ScatterAddFunction,
+    ScatterFunction,
     isSkippedByCat,
+    prefixView,
     selectionBackward,
     transposeBackward,
+    viewBackward,
 } from "./functions_artisanal";
 import { elementwise } from "./dispatch_elementwise";
+import { scatter as dispatchScatter } from "./dispatch_index";
 import { viewableStorageSize } from "./graph";
 
 /**
@@ -551,14 +566,6 @@ export function flatten(
     return collapse(a, startDim, endDim);
 }
 
-/** Gathers values along an axis specified by dim. */
-export function gather(input: Tensor, dim: number, index: Tensor): Tensor {
-    if (shouldCreateGradient(input, index)) {
-        return GatherFunction.apply(input, dim, index);
-    }
-    return GatherFunction.forward([input, dim, index]);
-}
-
 /**
  * Applies a linear transformation to the incoming data: `y = xA^T + b`.
  * @param input `(*, inFeatures)` where `*` means any number of additional dimensions, including none
@@ -901,4 +908,402 @@ export function unsqueeze(input: Tensor, dim?: number): Tensor {
 
 export function view(input: Tensor, shape: number[]): Tensor {
     return reshapeViewHelper(input, shape, false);
+}
+
+/** The dims of a variadic dims argument: integers, or a single array of them. */
+function dimsArgument(dims: readonly (number | readonly number[])[]): number[] {
+    if (dims.length === 1 && Array.isArray(dims[0])) {
+        return (dims[0] as number[]).slice();
+    }
+    return dims as number[];
+}
+
+function toList(value: number | readonly number[]): number[] {
+    return typeof value === "number" ? [value] : value.slice();
+}
+
+/**
+ * A view of `input` with its dims reordered: dim `i` of the result is dim
+ * `dims[i]` of `input`. `dims` is a permutation of all of `input`'s dims,
+ * given as arguments or as one array; dims may be negative. Shares
+ * `input`'s storage.
+ */
+export function permute(input: Tensor, dims: readonly number[]): Tensor;
+export function permute(input: Tensor, ...dims: number[]): Tensor;
+export function permute(input: Tensor, ...args: (number | readonly number[])[]): Tensor {
+    const dims = dimsArgument(args);
+    check(
+        dims.length === input.ndim,
+        () => `permute(): number of dimensions in the tensor input does not match the length of the desired ordering of dimensions i.e. input.dim() = ${input.ndim} is not equal to len(dims) = ${dims.length}`
+    );
+    const order = dims.map((d) => canonicalizeDim(input.ndim, d));
+    check(new Set(order).size === order.length, () => "permute(): duplicate dims are not allowed.");
+    const inverse: number[] = [];
+    order.forEach((d, i) => (inverse[d] = i));
+    return input.withView(permuteView(input, order), (ctx, grad) => [permute(grad, inverse)]);
+}
+
+/**
+ * A view of `input` with the dims in `source` moved to the positions in
+ * `destination`, and the other dims kept in order. Both may be one dim or
+ * arrays of the same length, and may be negative. Shares `input`'s storage.
+ */
+export function movedim(input: Tensor, source: number | readonly number[], destination: number | readonly number[]): Tensor {
+    const src = toList(source);
+    const dst = toList(destination);
+    check(
+        src.length === dst.length,
+        () => `movedim: Invalid source or destination dims: source ([${src}] dims) should contain the same number of dims as destination ([${dst}] dims)`
+    );
+    const from = src.map((d) => canonicalizeDim(input.ndim, d));
+    const to = dst.map((d) => canonicalizeDim(input.ndim, d));
+    check(new Set(from).size === from.length, () => `movedim: repeated dim in \`source\` ([${src}])`);
+    check(new Set(to).size === to.length, () => `movedim: repeated dim in \`destination\` ([${dst}])`);
+    const order: number[] = Array(input.ndim).fill(-1);
+    from.forEach((d, i) => (order[to[i]] = d));
+    const rest = order.map((_, d) => d).filter((d) => !from.includes(d));
+    for (let i = 0, j = 0; i < order.length; i++) {
+        if (order[i] === -1) {
+            order[i] = rest[j++];
+        }
+    }
+    return permute(input, order);
+}
+
+/** Alias of `movedim`. */
+export function moveaxis(input: Tensor, source: number | readonly number[], destination: number | readonly number[]): Tensor {
+    return movedim(input, source, destination);
+}
+
+/** Alias of `transpose`. */
+export function swapaxes(input: Tensor, axis0: number, axis1: number): Tensor {
+    return transpose(input, axis0, axis1);
+}
+
+/** Alias of `transpose`. */
+export function swapdims(input: Tensor, dim0: number, dim1: number): Tensor {
+    return transpose(input, dim0, dim1);
+}
+
+/**
+ * A view of `input` with `dim` split into dims of `sizes`, which must
+ * multiply to its size; one size may be -1 to be inferred. Shares
+ * `input`'s storage.
+ */
+export function unflatten(input: Tensor, dim: number, sizes: readonly number[]): Tensor {
+    check(sizes.length > 0, () => "unflatten: sizes must be non-empty");
+    const d = canonicalizeDim(input.ndim, dim);
+    const size = input.shape[d];
+    const inferred = sizes.filter((s) => s === -1).length;
+    check(inferred <= 1, () => "unflatten: only one dimension can be inferred");
+    check(sizes.every((s) => Number.isInteger(s) && s >= -1), () => `unflatten: invalid sizes [${sizes}]`);
+    const known = sizes.reduce((product, s) => (s === -1 ? product : product * s), 1);
+    const resolved = sizes.map((s) => (s === -1 && known > 0 ? size / known : s));
+    check(
+        resolved.every((s) => Number.isInteger(s) && s >= 0) && shapeSize(resolved) === size,
+        () => `unflatten: Provided sizes [${sizes}] don't multiply up to the size of dim ${dim} (${size}) in the input tensor`
+    );
+    return input.withView(unflattenView(input, d, resolved), viewBackward);
+}
+
+/** `input` expanded to `shape`, a view; see `Tensor.expand`. */
+export function broadcastTo(input: Tensor, shape: Shape): Tensor {
+    return input.expand(shape);
+}
+
+/** `input` expanded to `other`'s shape, a view; see `Tensor.expand`. */
+export function expandAs(input: Tensor, other: Tensor): Tensor {
+    return input.expand(other.shape);
+}
+
+/**
+ * `input` itself when it is contiguous, at any storage offset, without a
+ * dispatch; otherwise a contiguous copy, made in one strided copy. Only
+ * `"contiguousFormat"` is supported. The gradient passes straight through.
+ */
+export function contiguous(input: Tensor, memoryFormat: MemoryFormat = "contiguousFormat"): Tensor {
+    check(memoryFormat === "contiguousFormat", () => `contiguous(): unsupported memory format "${memoryFormat}"`);
+    if (input.isContiguous) {
+        return input;
+    }
+    if (shouldCreateGradient(input)) {
+        return ContiguousFunction.apply(input);
+    }
+    return ContiguousFunction.forward([input]);
+}
+
+/** Index tensors must be int32, as kernels compute in 32 bits. */
+function checkIndex(op: string, index: Tensor, name: string = "index"): void {
+    check(index.dtype === "int32", () => `${op}(): Expected dtype int32 for ${name}, got ${index.dtype}`);
+}
+
+/** Checks the shapes of a scatter-like op, mirroring PyTorch, and returns the canonical dim. */
+function checkScatterShapes(op: string, input: Tensor, dim: number, index: Tensor, src: Tensor | number): number {
+    checkIndex(op, index);
+    const d = canonicalizeDim(input.ndim, dim);
+    check(index.ndim === input.ndim, () => "Index tensor must have the same number of dimensions as self tensor");
+    if (typeof src === "number") {
+        check(
+            index.shape.every((size, k) => k === d || size <= input.shape[k]),
+            () => `Expected index [${index.shape}] to be smaller than self [${input.shape}] apart from dimension ${d}`
+        );
+        return d;
+    }
+    check(src.dtype === input.dtype, () => `${op}(): Expected self.dtype to be equal to src.dtype`);
+    check(src.ndim === input.ndim, () => "Index tensor must have the same number of dimensions as src tensor");
+    check(
+        index.shape.every((size, k) => (k === d || size <= input.shape[k]) && size <= src.shape[k]),
+        () => `Expected index [${index.shape}] to be smaller than self [${input.shape}] apart from dimension ${d} and to be smaller size than src [${src.shape}]`
+    );
+    return d;
+}
+
+/**
+ * Gathers values along `dim`: `output[i][j][k] = input[index[i][j][k]][j][k]`
+ * for `dim` 0, and likewise for other dims. `index` must be int32, with
+ * `input`'s number of dims and no larger along the others; the output has
+ * `index`'s shape. Any operand may be a strided view; nothing is copied.
+ *
+ * Out-of-range indices cannot be checked without reading the index back
+ * from the GPU, so they are not reported: they read 0.
+ */
+export function gather(input: Tensor, dim: number, index: Tensor): Tensor {
+    checkIndex("gather", index);
+    if (input.ndim === 0 && index.ndim === 0) {
+        return gather(input.unsqueeze(0), 0, index.unsqueeze(0)).squeeze(0);
+    }
+    const d = canonicalizeDim(input.ndim, dim);
+    check(index.ndim === input.ndim, () => "Index tensor must have the same number of dimensions as input tensor");
+    for (let k = 0; k < input.ndim; k++) {
+        check(
+            k === d || index.shape[k] <= input.shape[k],
+            () => `Size does not match at dimension ${k} expected index [${index.shape}] to be smaller than self [${input.shape}] apart from dimension ${d}`
+        );
+    }
+    if (shouldCreateGradient(input)) {
+        return GatherFunction.apply(input, d, index);
+    }
+    return GatherFunction.forward([input, d, index]);
+}
+
+/**
+ * The slices of `input` along `dim` at each of the int32 `index`, a 1D (or
+ * 0D) tensor: `output` has `input`'s shape with `dim` of `index`'s length.
+ * Contiguous slices are copied as whole rows. The gradient adds each slice
+ * back at its index, deterministically even when indices repeat.
+ *
+ * Out-of-range indices cannot be checked without reading the index back
+ * from the GPU, so they are not reported: their slices read 0.
+ */
+export function indexSelect(input: Tensor, dim: number, index: Tensor): Tensor {
+    checkIndex("indexSelect", index);
+    check(index.ndim <= 1, () => "index_select(): Index is supposed to be a vector");
+    check(input.ndim > 0, () => "indexSelect(): input must have at least one dimension");
+    const d = canonicalizeDim(input.ndim, dim);
+    const vector = index.ndim === 0 ? index.unsqueeze(0) : index;
+    if (shouldCreateGradient(input)) {
+        return IndexSelectFunction.apply(input, d, vector);
+    }
+    return IndexSelectFunction.forward([input, d, vector]);
+}
+
+/**
+ * Looks up rows of `weight`, a `[numEmbeddings, embeddingDim]` table, at
+ * the int32 `input` indices of any shape: the output has `input`'s shape
+ * plus `embeddingDim`. Each row is a row copy, and neither `input` nor
+ * `weight` is copied whatever their strides. Rows at `paddingIdx` (which
+ * may be negative to count from the end) receive no gradient; the gradient
+ * is deterministic even when indices repeat.
+ *
+ * Out-of-range indices cannot be checked without reading the index back
+ * from the GPU, so they are not reported: they read zeros and receive no
+ * gradient.
+ */
+export function embedding(input: Tensor, weight: Tensor, paddingIdx?: number | null): Tensor {
+    checkIndex("embedding", input, "indices");
+    check(weight.ndim === 2, () => "'weight' must be 2-D");
+    let padding: number | undefined = undefined;
+    if (paddingIdx !== undefined && paddingIdx !== null) {
+        const n = weight.shape[0];
+        check(Number.isInteger(paddingIdx) && paddingIdx < n && paddingIdx >= -n, () => "Padding_idx must be within num_embeddings");
+        padding = paddingIdx < 0 ? paddingIdx + n : paddingIdx;
+    }
+    if (input.ndim === 0) {
+        return embedding(input.unsqueeze(0), weight, padding).squeeze(0);
+    }
+    if (shouldCreateGradient(weight)) {
+        return EmbeddingFunction.apply(weight, input, padding);
+    }
+    return EmbeddingFunction.forward([weight, input, padding]);
+}
+
+/**
+ * Writes `src` into a copy of `input` along `dim` at the int32 `index`:
+ * `output[index[i][j][k]][j][k] = src[i][j][k]` for `dim` 0, and likewise
+ * for other dims. `src` is a tensor no smaller than `index`, or a number.
+ * Indices should be unique: which duplicate wins is unspecified, as in
+ * PyTorch.
+ *
+ * Out-of-range indices cannot be checked without reading the index back
+ * from the GPU, so they are not reported: those elements are skipped.
+ */
+export function scatter(input: Tensor, dim: number, index: Tensor, src: Tensor | number): Tensor {
+    const d = checkScatterShapes("scatter", input, dim, index, src);
+    if (shouldCreateGradient(input, ...(typeof src === "number" ? [] : [src]))) {
+        return ScatterFunction.apply(input, d, index, src);
+    }
+    return ScatterFunction.forward([input, d, index, src]);
+}
+
+/** `scatter` writing `input` in place; see `scatter`. Out-of-range indices are skipped. */
+export function scatter_(input: Tensor, dim: number, index: Tensor, src: Tensor | number): Tensor {
+    const d = checkScatterShapes("scatter", input, dim, index, src);
+    const source = typeof src === "number" ? src : prefixView(src, index.shape);
+    return dispatchScatter("scatter", input, d, index, source, { inplace: true });
+}
+
+/**
+ * Adds `src` into a copy of `input` along `dim` at the int32 `index`:
+ * `output[index[i][j][k]][j][k] += src[i][j][k]` for `dim` 0, and likewise
+ * for other dims. `src` must be no smaller than `index`. Unlike PyTorch on
+ * GPUs, the result is deterministic: repeated indices sum in a fixed order.
+ *
+ * Out-of-range indices cannot be checked without reading the index back
+ * from the GPU, so they are not reported: those elements are skipped.
+ */
+export function scatterAdd(input: Tensor, dim: number, index: Tensor, src: Tensor): Tensor {
+    const d = checkScatterShapes("scatterAdd", input, dim, index, src);
+    if (shouldCreateGradient(input, src)) {
+        return ScatterAddFunction.apply(input, d, index, src);
+    }
+    return ScatterAddFunction.forward([input, d, index, src]);
+}
+
+/** `scatterAdd` writing `input` in place; see `scatterAdd`. Out-of-range indices are skipped. */
+export function scatterAdd_(input: Tensor, dim: number, index: Tensor, src: Tensor): Tensor {
+    const d = checkScatterShapes("scatterAdd", input, dim, index, src);
+    return dispatchScatter("scatterAdd", input, d, index, prefixView(src, index.shape), { inplace: true });
+}
+
+/** A copy of `input` reversed along each of `dims`, given as arguments or one array. */
+export function flip(input: Tensor, dims: readonly number[]): Tensor;
+export function flip(input: Tensor, ...dims: number[]): Tensor;
+export function flip(input: Tensor, ...args: (number | readonly number[])[]): Tensor {
+    const dims = dimsArgument(args).map((d) => canonicalizeDim(input.ndim, d));
+    const seen = new Set<number>();
+    for (const d of dims) {
+        check(!seen.has(d), () => `dim ${d} appears multiple times in the list of dims`);
+        seen.add(d);
+    }
+    if (shouldCreateGradient(input)) {
+        return FlipFunction.apply(input, dims);
+    }
+    return FlipFunction.forward([input, dims]);
+}
+
+/**
+ * A copy of `input` with elements shifted along each of `dims` by the
+ * matching entry of `shifts`, wrapping around. With no `dims`, the
+ * flattened tensor is shifted by the single shift and the shape restored.
+ */
+export function roll(input: Tensor, shifts: number | readonly number[], dims?: number | readonly number[]): Tensor {
+    const shiftList = toList(shifts);
+    const dimList = dims === undefined ? [] : toList(dims).map((d) => canonicalizeDim(input.ndim, d));
+    check(shiftList.length > 0, () => "`shifts` required");
+    check(
+        dimList.length === 0 ? shiftList.length === 1 : shiftList.length === dimList.length,
+        () => `shifts and dimensions must align. shifts: ${shiftList.length}, dims:${dimList.length}`
+    );
+    checkIntegers("roll", Object.fromEntries(shiftList.map((shift, i) => [`shifts[${i}]`, shift])));
+    if (shouldCreateGradient(input)) {
+        return RollFunction.apply(input, shiftList, dimList);
+    }
+    return RollFunction.forward([input, shiftList, dimList]);
+}
+
+function runRepeat(input: Tensor, plan: RepeatPlan): Tensor {
+    check(plan.groups.flat().length <= maxRank, () => `repeat: the expanded view needs more than ${maxRank} dimensions`);
+    if (shouldCreateGradient(input)) {
+        return RepeatFunction.apply(input, plan);
+    }
+    return RepeatFunction.forward([input, plan]);
+}
+
+/**
+ * `input` repeated `sizes[d]` times along each dim, given as arguments or
+ * one array with at least `input`'s number of dims; extra leading sizes
+ * add dims. Copied once from an expanded view of `input`.
+ */
+export function repeat(input: Tensor, sizes: readonly number[]): Tensor;
+export function repeat(input: Tensor, ...sizes: number[]): Tensor;
+export function repeat(input: Tensor, ...args: (number | readonly number[])[]): Tensor {
+    const sizes = dimsArgument(args);
+    check(
+        sizes.length >= input.ndim,
+        () => "Number of dimensions of repeat dims can not be smaller than number of dimensions of tensor"
+    );
+    check(sizes.every((r) => Number.isInteger(r) && r >= 0), () => `repeat(): repeats must be non-negative integers, got [${sizes}]`);
+    const lead = sizes.length - input.ndim;
+    // Each output dim is a repeat dim (stride 0) outside the input dim.
+    // Either is left out when it has size 1.
+    const groups: Shape[] = [];
+    const sumDims: number[] = [];
+    const parts: { size: number; dim: number | null }[] = [];
+    sizes.forEach((r, i) => {
+        const size = i < lead ? 1 : input.shape[i - lead];
+        const group: number[] = [];
+        if (r !== 1 || size === 1) {
+            sumDims.push(parts.length);
+            parts.push({ size: r, dim: null });
+            group.push(r);
+        }
+        if (size !== 1) {
+            parts.push({ size, dim: i - lead });
+            group.push(size);
+        }
+        groups.push(group);
+    });
+    const view = (v: StridedView): StridedView => ({
+        shape: parts.map((p) => p.size),
+        strides: parts.map((p) => (p.dim === null ? 0 : v.strides[p.dim])),
+        storageOffset: v.storageOffset,
+    });
+    return runRepeat(input, { view, groups, sumDims: sumDims.filter((d) => parts[d].size !== 1) });
+}
+
+/**
+ * `input` repeated `dims[d]` times along each dim, like `repeat`, except
+ * that fewer sizes than dims are padded with leading 1s.
+ */
+export function tile(input: Tensor, dims: readonly number[]): Tensor {
+    const sizes = dims.length < input.ndim ? [...Array(input.ndim - dims.length).fill(1), ...dims] : dims;
+    return repeat(input, sizes);
+}
+
+/**
+ * `input` with each element repeated `repeats` times in place along `dim`,
+ * or, with no `dim`, each element of the flattened tensor. Copied once
+ * from an expanded view of `input`.
+ */
+export function repeatInterleave(input: Tensor, repeats: number, dim?: number): Tensor {
+    check(Number.isInteger(repeats), () => `repeatInterleave(): repeats must be an integer, got ${repeats}`);
+    check(repeats >= 0, () => "Repeats must be non-negative");
+    const shape = input.shape;
+    if (dim === undefined) {
+        // The flattened output splits into the input's dims and the repeats.
+        const view = (v: StridedView): StridedView => ({
+            shape: [...v.shape, repeats],
+            strides: [...v.strides, 0],
+            storageOffset: v.storageOffset,
+        });
+        return runRepeat(input, { view, groups: [[...shape, repeats]], sumDims: [shape.length] });
+    }
+    const d = canonicalizeDim(input.ndim, dim);
+    const view = (v: StridedView): StridedView => ({
+        shape: [...v.shape.slice(0, d + 1), repeats, ...v.shape.slice(d + 1)],
+        strides: [...v.strides.slice(0, d + 1), 0, ...v.strides.slice(d + 1)],
+        storageOffset: v.storageOffset,
+    });
+    const groups = shape.map((size, k) => (k === d ? [size, repeats] : [size]));
+    return runRepeat(input, { view, groups, sumDims: [d + 1] });
 }

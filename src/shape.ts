@@ -78,6 +78,33 @@ export function unsqueezeView(view: StridedView, dim: number): StridedView {
     return { shape, strides, storageOffset: view.storageOffset };
 }
 
+/** The view with dimension `i` taken from dimension `dims[i]`; `dims` must be a canonical permutation. */
+export function permuteView(view: StridedView, dims: readonly number[]): StridedView {
+    return {
+        shape: dims.map((d) => view.shape[d]),
+        strides: dims.map((d) => view.strides[d]),
+        storageOffset: view.storageOffset,
+    };
+}
+
+/**
+ * The view with dimension `dim` split into dimensions of `sizes`, outermost
+ * first, which must multiply to its size. Splitting never needs a copy.
+ */
+export function unflattenView(view: StridedView, dim: number, sizes: readonly number[]): StridedView {
+    const strides: Strides = [];
+    let stride = view.strides[dim];
+    for (let i = sizes.length - 1; i >= 0; i--) {
+        strides[i] = stride;
+        stride *= sizes[i];
+    }
+    return {
+        shape: [...view.shape.slice(0, dim), ...sizes, ...view.shape.slice(dim + 1)],
+        strides: [...view.strides.slice(0, dim), ...strides, ...view.strides.slice(dim + 1)],
+        storageOffset: view.storageOffset,
+    };
+}
+
 /**
  * A range of a dimension, like the Python slice `start:stop:step`:
  * `[start, stop]` or `[start, stop, step]`, with `null` for a part that is
@@ -652,6 +679,119 @@ export function matmulLayout(a: StridedShape, b: StridedShape): MatmulLayout {
         aStrides: [aRank === 1 ? 0 : a.strides[aRank - 2], a.strides[aRank - 1]],
         bStrides: bRank === 1 ? [b.strides[0], 0] : [b.strides[bRank - 2], b.strides[bRank - 1]],
     };
+}
+
+/**
+ * How an output index maps to an input index along one dimension of an
+ * index-map kernel (`flip`, `roll`): input coordinate `start - p` when
+ * `flip`, otherwise `(p + start) mod size`, for output coordinate `p`.
+ */
+export interface IndexMapLayout {
+    /** Merged dimensions, outermost first. */
+    shape: Shape;
+    /** Input strides over `shape`. */
+    strides: Strides;
+    starts: number[];
+    flips: boolean[];
+}
+
+/** One dimension's map for `indexMapLayout`: reversed, rolled by `shift`, or the identity (`null`). */
+export type IndexMapTransform = { flip: true } | { flip: false; shift: number } | null;
+
+/**
+ * Analyzes how a contiguous output of `input`'s shape reads `input` when
+ * each dimension is transformed by `transforms[dim]`. Size-1 dimensions are
+ * dropped, rolls by a multiple of the size become the identity, and
+ * neighbouring dimensions merge when the input steps over both seamlessly
+ * and both are the identity or both are flipped.
+ */
+export function indexMapLayout(input: StridedShape, transforms: readonly IndexMapTransform[]): IndexMapLayout {
+    const layout: IndexMapLayout = { shape: [], strides: [], starts: [], flips: [] };
+    // Built innermost first, then reversed; `roll` marks dimensions that cannot merge.
+    const rolls: boolean[] = [];
+    for (let dim = input.shape.length - 1; dim >= 0; dim--) {
+        const size = input.shape[dim];
+        const stride = input.strides[dim];
+        if (size === 1) {
+            continue;
+        }
+        const transform = transforms[dim];
+        const flip = transform !== null && transform.flip;
+        const start = transform === null || transform.flip ? 0 : (size - (((transform.shift % size) + size) % size)) % size;
+        const roll = !flip && start !== 0;
+        const inner = layout.shape.length - 1;
+        if (inner >= 0 && !roll && !rolls[inner] && flip === layout.flips[inner] &&
+            stride === layout.shape[inner] * layout.strides[inner]) {
+            layout.shape[inner] *= size;
+        } else {
+            layout.shape.push(size);
+            layout.strides.push(stride);
+            layout.starts.push(start);
+            layout.flips.push(flip);
+            rolls.push(roll);
+        }
+    }
+    for (let i = 0; i < layout.shape.length; i++) {
+        if (layout.flips[i]) {
+            layout.starts[i] = layout.shape[i] - 1;
+        }
+    }
+    layout.shape.reverse();
+    layout.strides.reverse();
+    layout.starts.reverse();
+    layout.flips.reverse();
+    return layout;
+}
+
+/**
+ * How a kernel walks a row-major iteration space in which coordinates at or
+ * beyond a limit are invalid, as when a scatter's index covers only part of
+ * its destination.
+ */
+export interface LimitedLayout {
+    /** Merged dimensions, outermost first. */
+    shape: Shape;
+    /** Strides of each operand over `shape`. */
+    strides: Strides[];
+    /** The first invalid coordinate of each dimension of `shape`. */
+    limits: Shape;
+}
+
+/**
+ * Drops the size-1 dimensions of `shape` and merges each dimension into the
+ * one inside it when every operand steps over both seamlessly and the inner
+ * one is valid throughout. `limits[dim]` must be in `[1, shape[dim]]`, and
+ * `strides` holds each operand's strides over `shape`.
+ */
+export function limitedLayout(shape: Shape, limits: Shape, strides: Strides[]): LimitedLayout {
+    const layout: LimitedLayout = { shape: [], strides: strides.map(() => []), limits: [] };
+    for (let dim = shape.length - 1; dim >= 0; dim--) {
+        const extent = shape[dim];
+        if (extent === 1) {
+            continue;
+        }
+        const inner = layout.shape.length - 1;
+        let merge = inner >= 0 && layout.limits[inner] === layout.shape[inner];
+        for (let i = 0; merge && i < strides.length; i++) {
+            merge = strides[i][dim] === layout.shape[inner] * layout.strides[i][inner];
+        }
+        if (merge) {
+            layout.limits[inner] = limits[dim] * layout.shape[inner];
+            layout.shape[inner] *= extent;
+        } else {
+            layout.shape.push(extent);
+            layout.limits.push(limits[dim]);
+            for (let i = 0; i < strides.length; i++) {
+                layout.strides[i].push(strides[i][dim]);
+            }
+        }
+    }
+    layout.shape.reverse();
+    layout.limits.reverse();
+    for (const s of layout.strides) {
+        s.reverse();
+    }
+    return layout;
 }
 
 export function validateIdx(rank: number, idx: number): void {

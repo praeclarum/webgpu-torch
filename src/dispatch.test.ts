@@ -1,6 +1,9 @@
 import { Tensor } from "./tensor";
-import { tensor } from "./ops_artisanal";
+import { embedding, tensor } from "./ops_artisanal";
 import { sumTo } from "./dispatch_reduce";
+import { indexAdd, scatter } from "./dispatch_index";
+import { KernelNode, ViewNode } from "./graph";
+import { ones, zeros } from "./factories";
 
 // Expected values come from PyTorch.
 
@@ -269,4 +272,84 @@ test("reductions along either axis of a tall matrix", async () => {
     await expectClose(x.sum(0), [64], [12.0,4.0,-4.0,-12.0,-20.0,-15.0,-10.0,-5.0,0.0,5.0,10.0,15.0,20.0,12.0,4.0,-4.0,-12.0,-20.0,-15.0,-10.0,-5.0,0.0,5.0,10.0,15.0,20.0,12.0,4.0,-4.0,-12.0,-20.0,-15.0,-10.0,-5.0,0.0,5.0,10.0,15.0,20.0,12.0,4.0,-4.0,-12.0,-20.0,-15.0,-10.0,-5.0,0.0,5.0,10.0,15.0,20.0,12.0,4.0,-4.0,-12.0,-20.0,-15.0,-10.0,-5.0,0.0,5.0,10.0,15.0]);
     await expectClose(x.sum(1), [512], [-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,5.0,6.0,-6.0,-5.0,-4.0,-3.0,-2.0]);
     await expectClose(x.t().mean(1), [64], [0.0234375,0.0078125,-0.0078125,-0.0234375,-0.0390625,-0.029296875,-0.01953125,-0.009765625,0.0,0.009765625,0.01953125,0.029296875,0.0390625,0.0234375,0.0078125,-0.0078125,-0.0234375,-0.0390625,-0.029296875,-0.01953125,-0.009765625,0.0,0.009765625,0.01953125,0.029296875,0.0390625,0.0234375,0.0078125,-0.0078125,-0.0234375,-0.0390625,-0.029296875,-0.01953125,-0.009765625,0.0,0.009765625,0.01953125,0.029296875,0.0390625,0.0234375,0.0078125,-0.0078125,-0.0234375,-0.0390625,-0.029296875,-0.01953125,-0.009765625,0.0,0.009765625,0.01953125,0.029296875,0.0390625,0.0234375,0.0078125,-0.0078125,-0.0234375,-0.0390625,-0.029296875,-0.01953125,-0.009765625,0.0,0.009765625,0.01953125,0.029296875]);
+});
+
+function kernelName(t: Tensor): string {
+    return (t.node.node as KernelNode).kernel.spec.name;
+}
+
+function int32(data: number[]): Tensor {
+    return tensor({ data, dtype: "int32" });
+}
+
+test("gathers of contiguous rows with one index each copy whole rows", () => {
+    const weight = ones([10, 70]);
+    expect(kernelName(embedding(int32([1, 2, 3]), weight))).toBe("gather_rows_r1");
+    expect(kernelName(embedding(int32([1, 2, 3, 4]).reshape([2, 2]), weight))).toBe("gather_rows_r1");
+    expect(kernelName(weight.indexSelect(0, int32([1, 2])))).toBe("gather_rows_r1");
+    expect(kernelName(ones([3, 10, 70]).indexSelect(1, int32([1, 2])))).toBe("gather_rows_r2");
+    expect(kernelName(ones([3, 10, 70]).narrow(0, 1, 2).indexSelect(1, int32([1, 2])))).toBe("gather_rows_r2");
+    // Rows too short, transposed rows and per-element indices use the general kernel.
+    expect(kernelName(ones([10, 8]).indexSelect(0, int32([1, 2])))).toBe("gather_r2");
+    expect(kernelName(ones([70, 10]).t().indexSelect(0, int32([1, 2])))).toBe("gather_r2");
+    expect(kernelName(weight.gather(0, zeros([3, 70], "int32")))).toBe("gather_r2");
+});
+
+test("scatterAdd scans few entries per destination and sorts many", () => {
+    const loop = ones([3, 5]).scatterAdd(1, zeros([3, 16], "int32"), ones([3, 16]));
+    expect(kernelName(loop)).toBe("scatter_add_loop_r2");
+    const sorted = ones([3, 5]).scatterAdd(1, zeros([3, 17], "int32"), ones([3, 17]));
+    expect(kernelName(sorted)).toBe("scatter_add_sorted_r2");
+    // One bucket per destination element that the index can reach.
+    const offsets = new Tensor(sorted.node.node.inputs[1]);
+    expect(offsets.shape).toEqual([3 * 5 + 1]);
+});
+
+test("indexAdd sorts a shared index once, not once per slice element", async () => {
+    const index = int32(Array.from({ length: 40 }, (_, i) => (i * 7) % 6));
+    const grad = indexAdd(zeros([6, 64]), 0, index, ones([40, 64]), { inplace: false });
+    expect(kernelName(grad)).toBe("scatter_add_sorted_r2");
+    expect(new Tensor(grad.node.node.inputs[1]).shape).toEqual([6 + 1]);
+    expect(new Tensor(grad.node.node.inputs[2]).shape).toEqual([40]);
+    const rows = (await grad.toArrayAsync()) as number[][];
+    // From PyTorch's index_add.
+    expect(rows.map((row) => row[63])).toEqual([7, 7, 7, 7, 6, 6]);
+});
+
+test("the counting sort scans more keys than one level of blocks holds", async () => {
+    // 1024 * 1024 + 1 keys need three levels of prefix sums.
+    const keys = 1024 * 1024 + 1;
+    const index = int32(Array.from({ length: 20 }, (_, i) => (i * 524287) % keys));
+    const values = tensor(Array.from({ length: 20 }, (_, i) => i + 1));
+    const out = scatter("scatterAdd", zeros([keys]), 0, index, values, { inplace: false });
+    expect(kernelName(out)).toBe("scatter_add_sorted_r1");
+    const data = (await out.toArrayAsync()) as number[];
+    // The nonzero elements and the total, from PyTorch.
+    const expected = [[0, 1], [524260, 20], [524263, 18], [524266, 16], [524269, 14], [524272, 12], [524275, 10], [524278, 8], [524281, 6], [524284, 4], [524287, 2], [1048550, 19], [1048553, 17], [1048556, 15], [1048559, 13], [1048562, 11], [1048565, 9], [1048568, 7], [1048571, 5], [1048574, 3]];
+    expect(data.reduce((a, b) => a + b, 0)).toBe(210);
+    for (const [key, value] of expected) {
+        expect(data[key]).toBe(value);
+    }
+});
+
+test("flip and roll merge dims that move together and copy otherwise", () => {
+    const x = ones([3, 4]);
+    expect(kernelName(x.flip(0, 1))).toBe("index_map_r1");
+    expect(kernelName(x.flip(1))).toBe("index_map_r2");
+    expect(kernelName(x.roll(5))).toBe("index_map_flat_r1");
+    expect(kernelName(x.roll([1, 1], [0, 1]))).toBe("index_map_r2");
+    expect(kernelName(x.flip([]))).toBe("copy");
+    expect(kernelName(x.roll(4, 1))).toBe("copy");
+});
+
+test("repeat, tile and repeatInterleave copy an expanded view once", () => {
+    const x = ones([2, 3]).t();
+    for (const y of [x.repeat(2, 1, 3), x.tile([2]), x.repeatInterleave(2, 0), x.repeatInterleave(3)]) {
+        const view = y.node.node as ViewNode;
+        expect(view).toBeInstanceOf(ViewNode);
+        const copy = view.inputs[0].node as KernelNode;
+        expect(copy.kernel.spec.name.startsWith("copy")).toBe(true);
+        expect(copy.inputs[0].node).toBeInstanceOf(ViewNode);
+        expect(new Tensor(copy.inputs[0]).sharesStorageWith(x)).toBe(true);
+    }
 });

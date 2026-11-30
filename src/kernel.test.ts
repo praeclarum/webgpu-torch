@@ -1,6 +1,6 @@
 import { tensor } from "./ops_artisanal";
 import { registry } from "./kernels";
-import { bindingOffsetParameter } from "./kernel";
+import { bindingOffsetParameter, getKernelJavaScriptCode } from "./kernel";
 
 test("cpu abs value with grad", async () => {
     const x = tensor({data:[[-1, 2, -3], [4, -5, 6]], requiresGrad:true, device: "cpu"});
@@ -97,6 +97,54 @@ test("binding offset parameters are reserved", () => {
     };
     try {
         expect(() => tensor([1]).runKernel(name, {}, { outputOffset: 0 }, [[1]])).toThrow("which is reserved");
+    } finally {
+        delete registry[name];
+    }
+});
+
+test("atomics translate to JavaScript and run on zeroed outputs", async () => {
+    const name = "test_atomics";
+    registry[name] = {
+        name,
+        config: [],
+        parameters: [{ name: "size", shaderType: "u32" }],
+        inputs: [{ name: "index", shaderType: "array<i32>" }],
+        outputs: [
+            { name: "counts", shaderType: "array<atomic<u32>>", size: "4", zeroed: true },
+            { name: "extremes", shaderType: "array<atomic<i32>>", size: "3", zeroed: true },
+            { name: "slots", shaderType: "array<u32>", size: "size" },
+        ],
+        workgroupSize: [4, 1, 1],
+        workgroupCount: ["size / 4", 1, 1],
+        shader: `
+    let i = global_id.x;
+    if (i >= parameters.size) {
+        return;
+    }
+    let value = index[parameters.indexOffset + i];
+    slots[parameters.slotsOffset + i] = atomicAdd(&counts[parameters.countsOffset + u32(value)], 1u);
+    atomicSub(&counts[parameters.countsOffset + 3u], 1u);
+    atomicMax(&extremes[parameters.extremesOffset], value);
+    atomicMin(&extremes[parameters.extremesOffset + 1u], -value);
+    if (value == 2) {
+        atomicStore(&extremes[parameters.extremesOffset + 2u], 7 + i32(atomicLoad(&counts[parameters.countsOffset + u32(index[parameters.indexOffset])]) * 0u));
+    }`,
+    };
+    try {
+        const javaScript = getKernelJavaScriptCode(registry[name], []);
+        expect(javaScript.includes("atomicAdd(counts, [parameters.countsOffset + u32(value)], 1)")).toBe(true);
+        expect(javaScript.includes("atomicLoad(counts, [parameters.countsOffset + u32(index[parameters.indexOffset])])")).toBe(true);
+        const index = tensor({ data: [1, 0, 1, 2, 1], dtype: "int32" });
+        // Run twice so that the second run may reuse storage the first wrote.
+        for (let run = 0; run < 2; run++) {
+            const [counts, extremes, slots] = index.runKernel(name, {}, { size: 5 }, [[4], [3], [5]]);
+            expect(await counts.toArrayAsync()).toEqual([1, 3, 1, 2 ** 32 - 5]);
+            expect(await extremes.toArrayAsync()).toEqual([2, -2, 7]);
+            // Every invocation gets a distinct slot of its index's count.
+            const slotValues = (await slots.toArrayAsync()) as number[];
+            expect([slotValues[0], slotValues[2], slotValues[4]].sort()).toEqual([0, 1, 2]);
+            expect([slotValues[1], slotValues[3]]).toEqual([0, 0]);
+        }
     } finally {
         delete registry[name];
     }

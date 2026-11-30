@@ -1,7 +1,8 @@
 import type { Tensor } from "./tensor";
 import { TensorBase } from "./tensor_base";
 
-export type FunctionInput = Tensor | number | number[] | boolean | string | undefined;
+/** An input of an `AutoFunction`: a tensor, or a non-tensor value such as a dim or an options object. */
+export type FunctionInput = Tensor | number | number[] | boolean | string | object | undefined;
 export type GradientFunctionOutput = Tensor | null;
 
 function isTensor(input: FunctionInput): input is Tensor {

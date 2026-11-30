@@ -121,3 +121,31 @@ export function uniform_(
     });
     return tensor;
 }
+
+/**
+ * Fills `tensor` with values from the normal distribution N(`mean`, `std`²).
+ * Values are drawn on the host by the Box–Muller transform of
+ * `Math.random`, written straight into new storage, and copied into
+ * `tensor` in one dispatch.
+ */
+export function normal_(tensor: Tensor, mean: number = 0, std: number = 1): Tensor {
+    if (tensor.shape.includes(0)) {
+        return tensor;
+    }
+    const storage = tensor.device.initStorage(tensor.shape, tensor.dtype, (array) => {
+        for (let i = 0; i < array.length; i += 2) {
+            // 1 - random() is in (0, 1], so the logarithm is finite.
+            const radius = std * Math.sqrt(-2 * Math.log(1 - Math.random()));
+            const angle = 2 * Math.PI * Math.random();
+            array[i] = mean + radius * Math.cos(angle);
+            if (i + 1 < array.length) {
+                array[i + 1] = mean + radius * Math.sin(angle);
+            }
+        }
+    });
+    const values = new Tensor({ data: storage, dtype: tensor.dtype, shape: tensor.shape, device: tensor.device });
+    noGrad(() => {
+        tensor.copy_(values);
+    });
+    return tensor;
+}

@@ -27,6 +27,204 @@
                     ]
                 }
             ]
+        },
+        {
+            "name": "gather",
+            "type": "gather",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "rows",
+                    "values": [
+                        1024
+                    ]
+                },
+                {
+                    "name": "cols",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "dim",
+                    "values": [
+                        0,
+                        1
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "indexSelect",
+            "type": "indexSelect",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "rows",
+                    "values": [
+                        50257
+                    ]
+                },
+                {
+                    "name": "cols",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "count",
+                    "values": [
+                        1024,
+                        8192
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "scatterAdd",
+            "type": "scatterAdd",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "rows",
+                    "values": [
+                        1024
+                    ]
+                },
+                {
+                    "name": "cols",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "entries",
+                    "values": [
+                        1,
+                        16,
+                        64,
+                        768
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "Embedding forward GPT-2",
+            "type": "embedding",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "vocab",
+                    "values": [
+                        50257
+                    ]
+                },
+                {
+                    "name": "dim",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "tokens",
+                    "values": [
+                        1024
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "Embedding forward and backward GPT-2",
+            "type": "embeddingBackward",
+            "warmupIterations": 3,
+            "iterations": 10,
+            "depth": 5,
+            "inputs": [
+                {
+                    "name": "vocab",
+                    "values": [
+                        50257
+                    ]
+                },
+                {
+                    "name": "dim",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "tokens",
+                    "values": [
+                        1024
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "flip",
+            "type": "flip",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "rows",
+                    "values": [
+                        1024
+                    ]
+                },
+                {
+                    "name": "cols",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "dims",
+                    "values": [
+                        "0",
+                        "1",
+                        "0,1"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "repeat",
+            "type": "repeat",
+            "warmupIterations": 3,
+            "iterations": 20,
+            "depth": 10,
+            "inputs": [
+                {
+                    "name": "rows",
+                    "values": [
+                        1024
+                    ]
+                },
+                {
+                    "name": "cols",
+                    "values": [
+                        768
+                    ]
+                },
+                {
+                    "name": "sizes",
+                    "values": [
+                        "2,1",
+                        "1,2",
+                        "4,4"
+                    ]
+                }
+            ]
         }
     ]
 }

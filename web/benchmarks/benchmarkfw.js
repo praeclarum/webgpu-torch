@@ -56,9 +56,99 @@ async function runUnaryBenchmarkAsync(benchmark, inputs) {
     return ms;
 }
 
+/** An int32 tensor of `shape` with random values in `[0, high)`. */
+function randomIndex(shape, high) {
+    const n = shape.reduce((a, b) => a * b, 1);
+    const data = new Array(n);
+    for (let i = 0; i < n; i++) {
+        data[i] = Math.floor(Math.random() * high);
+    }
+    return torch.tensor({ data, dtype: "int32" }).reshape(shape);
+}
+
+function parseList(text) {
+    return `${text}`.split(",").map((v) => parseInt(v));
+}
+
+/**
+ * Index-family benchmarks. Each setup takes the benchmark's inputs and
+ * returns a function that runs the op once and returns its result.
+ */
+const indexBenchmarkSetups = {
+    gather: ([rows, cols, dim]) => {
+        const x = torch.ones([rows, cols]);
+        const index = randomIndex([rows, cols], dim === 0 ? rows : cols);
+        return () => x.gather(dim, index);
+    },
+    indexSelect: ([rows, cols, count]) => {
+        const x = torch.ones([rows, cols]);
+        const index = randomIndex([count], rows);
+        return () => x.indexSelect(0, index);
+    },
+    scatterAdd: ([rows, cols, entries]) => {
+        const x = torch.zeros([rows, cols]);
+        const index = randomIndex([rows, entries], cols);
+        const src = torch.ones([rows, entries]);
+        return () => x.scatterAdd(1, index, src);
+    },
+    embedding: ([vocab, dim, tokens]) => {
+        const weight = torch.ones([vocab, dim]);
+        const index = randomIndex([tokens], vocab);
+        return () => torch.embedding(index, weight);
+    },
+    embeddingBackward: ([vocab, dim, tokens]) => {
+        const weight = torch.ones([vocab, dim]);
+        weight.requiresGrad = true;
+        const index = randomIndex([tokens], vocab);
+        const outputGrad = torch.ones([tokens, dim]);
+        return () => {
+            weight.grad = null;
+            torch.embedding(index, weight).backward(outputGrad);
+            return weight.grad;
+        };
+    },
+    flip: ([rows, cols, dims]) => {
+        const x = torch.ones([rows, cols]);
+        return () => x.flip(parseList(dims));
+    },
+    repeat: ([rows, cols, sizes]) => {
+        const x = torch.ones([rows, cols]);
+        return () => x.repeat(parseList(sizes));
+    },
+};
+
+/**
+ * Runs `depth` ops per iteration, submitting each, and waits for the last:
+ * the time per op once the GPU queue is busy.
+ */
+async function runIndexBenchmarkAsync(benchmark, inputs) {
+    const run = indexBenchmarkSetups[benchmark.type](inputs);
+    async function runIterationAsync() {
+        const start = performance.now();
+        let y = null;
+        for (let i = 0; i < benchmark.depth; i++) {
+            y = run().eager();
+        }
+        await y.storage.toTypedArrayAsync(y.dtype);
+        const end = performance.now();
+        return (end - start) / benchmark.depth;
+    }
+    for (let i = 0; i < benchmark.warmupIterations; i++) {
+        await runIterationAsync();
+    }
+    const ms = [];
+    for (let i = 0; i < benchmark.iterations; i++) {
+        ms.push(await runIterationAsync());
+    }
+    return ms;
+}
+
 async function runBenchmarkAsync(benchmark, inputs) {
     if (benchmark.type === 'unary') {
         return await runUnaryBenchmarkAsync(benchmark, inputs);
+    }
+    else if (benchmark.type in indexBenchmarkSetups) {
+        return await runIndexBenchmarkAsync(benchmark, inputs);
     }
     else {
         throw `Unknown benchmark type '${benchmark.type}'`;
