@@ -26,7 +26,7 @@ jobs:
       - run: npm ci
       # scripts/testgen.ts runs `python3` and needs torch and numpy. The CPU
       # index avoids PyPI's multi-GB CUDA build.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install CPU PyTorch
