@@ -4,6 +4,7 @@ import {
     Shape,
     Strides,
     StridedView,
+    TensorIndex,
     defaultStrides,
     maxRank,
     shapeSize,
@@ -311,12 +312,9 @@ export class Tensor extends TensorBase {
         });
         return this;
     }
-    /** True if `other` is a view of this tensor's storage, so writing one may change the other. */
+    /** True if `other` uses this tensor's storage, so writing one may change the other. */
     sharesStorageWith(other: Tensor): boolean {
-        const root = this._node.storageRoot;
-        const otherRoot = other._node.storageRoot;
-        return root === otherRoot ||
-            (root.node.storageAvailable && otherRoot.node.storageAvailable && this.storage === other.storage);
+        return this._node.storageState === other._node.storageState;
     }
     /**
      * Creates a lazy node running the kernel `name` on this tensor and
@@ -468,8 +466,11 @@ export class Tensor extends TensorBase {
     gather(dim: number, index: Tensor): Tensor {
         return aops.gather(this, dim, index);
     }
-    /** Basic indexing, like Python's `tensor[indices]`; see `index`. */
-    index(...indices: aops.TensorIndex[]): Tensor {
+    /**
+     * Basic indexing, like Python's `tensor[indices]`: `x.index(0, [1, null], "...")`
+     * is `x[0, 1:, ...]`. See `index` and `TensorIndex`.
+     */
+    index(...indices: TensorIndex[]): Tensor {
         return aops.index(this, ...indices);
     }
     matmul(other: Tensor): Tensor {

@@ -15,48 +15,29 @@ export type GraphNodeOutputSpec = StridedView & {
     dtype: Dtype;
 };
 
+const minPruneSize = 64;
+
 /**
- * One output of a node. Each output of a kernel or source node has its own
- * storage; a view's output shares the storage of its `storageRoot`, which
- * tracks the readers and writes of that storage.
+ * What the graph tracks about one storage, shared by every output that uses
+ * it: the outputs of its views, and of sources created from the same
+ * storage. It counts the storage's in-place writes and holds the kernels
+ * that have yet to read it, which a write would otherwise change.
  */
-export class GraphNodeOutputRef {
-    readonly node: GraphNode;
-    readonly outputIndex: number;
+export class StorageState {
     private _version = 0;
     /**
-     * Kernels that read this output's storage, directly or through views,
-     * and have not run yet. They are held weakly: a kernel that can no
-     * longer be reached can never run, so it need not see the storage's
-     * current values.
+     * Held weakly: a kernel that can no longer be reached can never run, so
+     * it need not see the storage's current values.
      */
     private _pendingReaders: Set<WeakRef<KernelNode>> | null = null;
     private _pruneSize = minPruneSize;
-    get dtype(): Dtype {
-        return this.node.outputs[this.outputIndex].dtype;
-    }
-    /** The output that owns the storage of this output: this one, unless it is a view's. */
-    get storageRoot(): GraphNodeOutputRef {
-        return this.node instanceof ViewNode ? this.node.storageRoot : this;
-    }
-    /**
-     * The number of times this output's storage has been written in place.
-     * Only meaningful on a storage root.
-     */
+    /** The number of times the storage has been written in place. */
     get version(): number {
         return this._version;
     }
-    /**
-     * The kernels that read this output's storage and have not run yet.
-     * While there are any, writing the storage in place would change what
-     * they compute. Only meaningful on a storage root.
-     */
+    /** The kernels that read the storage, directly or through views, and have not run yet. */
     get pendingReaders(): KernelNode[] {
         return this.prunePendingReaders();
-    }
-    constructor(node: GraphNode, outputIndex: number) {
-        this.node = node;
-        this.outputIndex = outputIndex;
     }
     addPendingReader(reader: WeakRef<KernelNode>): void {
         this._pendingReaders ??= new Set();
@@ -69,7 +50,7 @@ export class GraphNodeOutputRef {
     removePendingReader(reader: WeakRef<KernelNode>): void {
         this._pendingReaders?.delete(reader);
     }
-    /** Records an in-place write of this output's storage. */
+    /** Records an in-place write of the storage. */
     incrementVersion(): void {
         this._version++;
     }
@@ -93,7 +74,36 @@ export class GraphNodeOutputRef {
     }
 }
 
-const minPruneSize = 64;
+/**
+ * The state of each storage that an output holds, so that a source created
+ * from an existing storage (such as a `Parameter`) shares the state of the
+ * output it came from without keeping that output's graph.
+ */
+const storageStates = new WeakMap<UntypedStorage, StorageState>();
+
+/**
+ * One output of a node. Each output of a kernel or source node has its own
+ * storage; a view's output shares the storage of its `storageRoot`.
+ */
+export class GraphNodeOutputRef {
+    readonly node: GraphNode;
+    readonly outputIndex: number;
+    get dtype(): Dtype {
+        return this.node.outputs[this.outputIndex].dtype;
+    }
+    /** The output that computes the storage of this output: this one, unless it is a view's. */
+    get storageRoot(): GraphNodeOutputRef {
+        return this.node instanceof ViewNode ? this.node.storageRoot : this;
+    }
+    /** The state of this output's storage. Outputs share storage exactly when they share its state. */
+    get storageState(): StorageState {
+        return this.node.storageState(this.outputIndex);
+    }
+    constructor(node: GraphNode, outputIndex: number) {
+        this.node = node;
+        this.outputIndex = outputIndex;
+    }
+}
 
 export abstract class GraphNode {
     private static nextId = 0;
@@ -110,6 +120,8 @@ export abstract class GraphNode {
     abstract get storageAvailable(): boolean;
     abstract get storages(): UntypedStorage[];
     abstract get isSource(): boolean;
+    /** The state of the storage of output `outputIndex`. */
+    abstract storageState(outputIndex: number): StorageState;
     get isComputed(): boolean {
         return !this.isSource;
     }
@@ -134,6 +146,7 @@ export abstract class GraphNode {
 export class SourceNode extends GraphNode {
     private readonly _outputs: GraphNodeOutputSpec[];
     private readonly _storages: UntypedStorage[];
+    private readonly _storageState: StorageState;
     get isSource(): boolean {
         return true;
     }
@@ -157,6 +170,15 @@ export class SourceNode extends GraphNode {
         const { shape, strides, storageOffset } = view;
         this._outputs = [{ dtype, shape, strides, storageOffset }];
         this._storages = [storage];
+        let state = storageStates.get(storage);
+        if (state === undefined) {
+            state = new StorageState();
+            storageStates.set(storage, state);
+        }
+        this._storageState = state;
+    }
+    storageState(): StorageState {
+        return this._storageState;
     }
     eager(): void {
         // Nothing to do
@@ -219,6 +241,9 @@ export class ViewNode extends ComputedNode {
         super([input], [{ shape, strides, storageOffset, dtype: input.dtype }]);
         this.storageRoot = input.storageRoot;
     }
+    storageState(): StorageState {
+        return this.storageRoot.storageState;
+    }
     runNode(
         inputs: UntypedStorage[],
         alloc: (byteSize: number) => UntypedStorage
@@ -236,6 +261,7 @@ export class KernelNode extends ComputedNode {
     /** The kernel's parameters, including binding offsets. */
     readonly params: KernelParamsInput;
     private readonly _ref = new WeakRef(this);
+    private readonly _storageStates: StorageState[];
     private readonly _inputVersions: number[];
     private _hasRun = false;
     get device(): Device {
@@ -262,10 +288,18 @@ export class KernelNode extends ComputedNode {
             inputs.map((input) => input.node.outputs[input.outputIndex].storageOffset),
             outputs.map((output) => output.storageOffset)
         );
-        this._inputVersions = inputs.map((input) => input.storageRoot.version);
+        this._storageStates = outputs.map(() => new StorageState());
+        this._inputVersions = inputs.map((input) => input.storageState.version);
         for (const input of inputs) {
-            input.storageRoot.addPendingReader(this._ref);
+            input.storageState.addPendingReader(this._ref);
         }
+    }
+    storageState(outputIndex: number): StorageState {
+        return this._storageStates[outputIndex];
+    }
+    setStorages(storages: UntypedStorage[]) {
+        storages.forEach((storage, i) => storageStates.set(storage, this._storageStates[i]));
+        super.setStorages(storages);
     }
     runNode(
         inputs: UntypedStorage[],
@@ -273,7 +307,7 @@ export class KernelNode extends ComputedNode {
     ): UntypedStorage[] {
         const kernel = this.kernel;
         this.inputs.forEach((input, i) => {
-            if (input.storageRoot.version !== this._inputVersions[i]) {
+            if (input.storageState.version !== this._inputVersions[i]) {
                 throw new Error(
                     `Cannot compute "${kernel.spec.name}" again because input #${i} was modified in place after it was first computed. Keep the result with eager() before modifying its inputs.`
                 );
@@ -282,7 +316,7 @@ export class KernelNode extends ComputedNode {
         if (!this._hasRun) {
             this._hasRun = true;
             for (const input of this.inputs) {
-                input.storageRoot.removePendingReader(this._ref);
+                input.storageState.removePendingReader(this._ref);
             }
         }
         const [nodeRunEnv, paramValues] = kernel.getRunEnv(this.params);
@@ -321,8 +355,8 @@ export function writeInPlace(
     inputs: GraphNodeOutputRef[],
     write: (target: UntypedStorage, inputs: UntypedStorage[]) => void
 ): void {
-    const root = target.storageRoot;
-    const pending = [target.node, ...inputs.map((input) => input.node), ...root.pendingReaders].filter(
+    const state = target.storageState;
+    const pending = [target.node, ...inputs.map((input) => input.node), ...state.pendingReaders].filter(
         (node) => !node.storageAvailable
     );
     if (pending.length > 0) {
@@ -332,7 +366,7 @@ export function writeInPlace(
         target.node.storages[target.outputIndex],
         inputs.map((input) => input.node.storages[input.outputIndex])
     );
-    root.incrementVersion();
+    state.incrementVersion();
 }
 
 function run(outputNodes: GraphNode[]): void {

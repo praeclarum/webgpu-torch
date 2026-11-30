@@ -79,6 +79,100 @@ export function unsqueezeView(view: StridedView, dim: number): StridedView {
 }
 
 /**
+ * A range of a dimension, like the Python slice `start:stop:step`:
+ * `[start, stop]` or `[start, stop, step]`, with `null` for a part that is
+ * left out, or `[]` for the whole dimension. `[1, null]` is `1:`,
+ * `[null, -1]` is `:-1`, `[1, 4]` is `1:4` and `[null, null, 2]` is `::2`.
+ * Bounds may be negative to count from the end and are clamped to the
+ * dimension; the step must be positive, as in PyTorch.
+ */
+export type Slice =
+    | readonly []
+    | readonly [start: number | null, stop: number | null]
+    | readonly [start: number | null, stop: number | null, step: number | null];
+
+/**
+ * One entry of a basic index, like an entry of Python's `tensor[...]`: an
+ * integer selects an element of its dimension, which is removed; a `Slice`
+ * keeps a range of its dimension; `null` inserts a dimension of size 1; and
+ * `"..."` stands for every dimension that no other entry indexes.
+ */
+export type TensorIndex = number | Slice | null | "...";
+
+/**
+ * Canonicalizes `index` into dimension `dim` of `size` elements, which may
+ * be negative to count from the end.
+ */
+export function canonicalizeIndex(size: number, index: number, dim: number): number {
+    check(Number.isInteger(index), () => `index must be an integer, got ${index}`);
+    check(index >= -size && index < size, () => `index ${index} is out of bounds for dimension ${dim} with size ${size}`);
+    return index < 0 ? index + size : index;
+}
+
+/**
+ * The elements of a dimension of `size` that `slice` keeps, resolved like
+ * Python's `slice.indices`: every `step`th of `length` elements from `start`.
+ */
+export function sliceRange(size: number, slice: Slice): { start: number; length: number; step: number } {
+    const parts: readonly (number | null | undefined)[] = slice;
+    check(
+        [0, 2, 3].includes(parts.length) && parts.every((part) => part == null || Number.isInteger(part)),
+        () => `Invalid slice ${describeIndex(slice)}: expected [], [start, stop] or [start, stop, step] of integers, with null for a part that is left out`
+    );
+    const step = parts[2] ?? 1;
+    check(step > 0, () => "slice step must be positive");
+    const bound = (part: number | null | undefined, missing: number, lowest: number) =>
+        part == null ? missing : Math.min(Math.max(part < 0 ? part + size : part, lowest), size);
+    const start = bound(parts[0], 0, 0);
+    const stop = bound(parts[1], size, start);
+    return { start, length: Math.ceil((stop - start) / step), step };
+}
+
+/**
+ * The view that `indices` select from `view`, like Python's
+ * `tensor[indices]` with basic indexing. Entries index the dimensions in
+ * order; dimensions without an entry are kept whole.
+ */
+export function indexView(view: StridedView, indices: readonly TensorIndex[]): StridedView {
+    const rank = view.shape.length;
+    const ellipses = indices.filter((entry) => entry === "...").length;
+    check(ellipses <= 1, () => "an index can only have a single ellipsis ('...')");
+    const indexed = indices.filter((entry) => entry !== null && entry !== "...").length;
+    check(indexed <= rank, () => `too many indices for tensor of dimension ${rank}`);
+    // `dim` is the dimension of the view being built that the next entry
+    // indexes, which is dimension `inputDim` of the input.
+    let dim = 0;
+    let inputDim = 0;
+    for (const entry of indices) {
+        if (entry === "...") {
+            dim += rank - indexed;
+            inputDim += rank - indexed;
+        } else if (entry === null) {
+            view = unsqueezeView(view, dim++);
+        } else if (typeof entry === "number") {
+            view = selectView(view, dim, canonicalizeIndex(view.shape[dim], entry, inputDim++));
+        } else if (Array.isArray(entry)) {
+            const { start, length, step } = sliceRange(view.shape[dim], entry);
+            view = sliceView(view, dim++, start, length, step);
+            inputDim++;
+        } else {
+            throw new Error(
+                `Invalid index ${describeIndex(entry)}: expected an integer, a slice such as [1, null] or [null, -1, 2], null or "..."`
+            );
+        }
+    }
+    return view;
+}
+
+/** An index entry as it would be written, for error messages; the entry may be of any type. */
+function describeIndex(entry: unknown): string {
+    if (Array.isArray(entry)) {
+        return `[${entry.map(describeIndex).join(", ")}]`;
+    }
+    return typeof entry === "string" ? `"${entry}"` : String(entry);
+}
+
+/**
  * True if no two indices of the shape address the same element: ordered by
  * stride, each dimension steps past everything the dimensions inside it span.
  */

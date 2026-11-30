@@ -108,6 +108,20 @@ test("in-place op keeps pending reads of a detached alias", async () => {
     expect(await x.detach().toArrayAsync()).toEqual([2, 3]);
 });
 
+test("in-place op keeps pending reads of a source created from the same storage", async () => {
+    for (const x of [tensor([1, 2]), tensor([1, 2]).mul(1)]) {
+        const alias = new Tensor({ data: x.storage, dtype: x.dtype, shape: x.shape });
+        expect(alias.sharesStorageWith(x)).toBe(true);
+        const y = alias.mul(2);
+        x.add_(1);
+        const z = x.mul(2);
+        alias.add_(1);
+        expect(await y.toArrayAsync()).toEqual([2, 4]);
+        expect(await z.toArrayAsync()).toEqual([4, 6]);
+        expect(await alias.toArrayAsync()).toEqual([3, 4]);
+    }
+});
+
 function kernelsRun(f: () => void): string[] {
     const names: string[] = [];
     const runNode = KernelNode.prototype.runNode;
@@ -147,7 +161,7 @@ test("pending readers are forgotten once they run", async () => {
     const x = tensor([1, 2, 3]);
     const y = x.mul(2);
     const z = x.neg();
-    const pending = () => x.node.pendingReaders.map((reader) => reader.id);
+    const pending = () => x.node.storageState.pendingReaders.map((reader) => reader.id);
     expect(pending()).toEqual([y.node.node.id, z.node.node.id]);
     expect(await y.toArrayAsync()).toEqual([2, 4, 6]);
     expect(pending()).toEqual([z.node.node.id]);

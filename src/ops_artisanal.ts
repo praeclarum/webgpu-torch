@@ -17,14 +17,17 @@ import {
     computeViewStrides,
     stridedShapeIsDense,
     type StridedView,
+    type TensorIndex,
+    canonicalizeIndex,
     diagonalView,
+    indexView,
     narrowView,
     selectView,
+    sliceRange,
     sliceView,
     stridedShapeIsContiguous,
     stridedShapeIsNonOverlapping,
     stridedViewExtent,
-    unsqueezeView,
 } from "./shape";
 import type { TensorData, TensorSpec, MemoryFormat } from "./tensor";
 import { KernelParamsInput } from "./kernel";
@@ -123,9 +126,8 @@ export function narrow(input: Tensor, dim: number, start: number, length: number
  */
 export function select(input: Tensor, dim: number, index: number): Tensor {
     check(input.ndim > 0, () => "select() cannot be applied to a 0-dim tensor.");
-    checkIntegers("select", { index });
     const d = canonicalizeDim(input.ndim, dim);
-    const i = canonicalIndex(input.shape, d, index);
+    const i = canonicalizeIndex(input.shape[d], index, d);
     return selection(input, (view) => selectView(view, d, i));
 }
 
@@ -145,56 +147,20 @@ export function slice(
 ): Tensor {
     check(input.ndim > 0, () => "slice() cannot be applied to a 0-dim tensor.");
     const d = canonicalizeDim(input.ndim, dim);
-    const [s, length] = sliceRange(input.shape[d], start, end, step);
-    return selection(input, (view) => sliceView(view, d, s, length, step));
+    const range = sliceRange(input.shape[d], [start, end, step]);
+    return selection(input, (view) => sliceView(view, d, range.start, range.length, range.step));
 }
 
 /**
- * One entry of `index`. An integer selects an element of its dimension and
- * removes it; a Python slice such as `":"`, `"1:"`, `":-1"` or `"::2"`
- * slices its dimension; `null` inserts a dimension of size 1; and `"..."`
- * stands for every dimension that no other entry indexes.
- */
-export type TensorIndex = number | string | null;
-
-/**
  * Indexes `input` like Python's `input[indices]` with basic indexing, which
- * JavaScript has no syntax for: `index(x, "...", ":2")` is `x[..., :2]` and
- * `index(cache, ":", ":", pos)` is `cache[:, :, pos]`. The result is a view
- * sharing `input`'s storage, so writing it in place, as in
- * `index(cache, ":", ":", pos).copy_(k)`, writes `input`.
+ * JavaScript has no syntax for. Each entry is a `TensorIndex`: an integer, a
+ * `Slice`, `null` or `"..."`. `index(x, "...", [null, 2])` is `x[..., :2]`
+ * and `index(cache, [], [], pos)` is `cache[:, :, pos]`. The result is a
+ * view sharing `input`'s storage, so writing it in place, as in
+ * `index(cache, [], [], pos).copy_(k)`, writes `input`.
  */
 export function index(input: Tensor, ...indices: TensorIndex[]): Tensor {
-    const ellipses = indices.filter((i) => i === "...").length;
-    check(ellipses <= 1, () => "an index can only have a single ellipsis ('...')");
-    const indexed = indices.filter((i) => i !== null && i !== "...").length;
-    check(indexed <= input.ndim, () => `too many indices for tensor of dimension ${input.ndim}`);
-    const steps: ((view: StridedView) => StridedView)[] = [];
-    let view: StridedView = input;
-    let dim = 0;
-    for (const i of indices) {
-        let step: (view: StridedView) => StridedView;
-        if (i === "...") {
-            dim += input.ndim - indexed;
-            continue;
-        } else if (i === null) {
-            const d = dim++;
-            step = (v) => unsqueezeView(v, d);
-        } else if (typeof i === "number") {
-            checkIntegers("index", { index: i });
-            const d = dim;
-            const k = canonicalIndex(view.shape, d, i);
-            step = (v) => selectView(v, d, k);
-        } else {
-            const [start, end, stride] = parseSlice(i);
-            const d = dim++;
-            const [s, length] = sliceRange(view.shape[d], start, end, stride);
-            step = (v) => sliceView(v, d, s, length, stride);
-        }
-        steps.push(step);
-        view = step(view);
-    }
-    return selection(input, (v) => steps.reduce((w, step) => step(w), v));
+    return selection(input, (view) => indexView(view, indices));
 }
 
 /**
@@ -321,34 +287,6 @@ export function asStrided(input: Tensor, size: Shape, stride: Strides, storageOf
         );
     }
     return input.withView(view, selectionBackward(relative));
-}
-
-/** Canonicalizes an index into dimension `dim` of `shape`, which may be negative to count from the end. */
-function canonicalIndex(shape: Shape, dim: number, index: number): number {
-    const size = shape[dim];
-    check(index >= -size && index < size, () => `index ${index} is out of bounds for dimension ${dim} with size ${size}`);
-    return index < 0 ? index + size : index;
-}
-
-/** The start and length of the Python slice `start:end:step` of a dimension of `size`. */
-function sliceRange(size: number, start: number | null, end: number | null, step: number): [number, number] {
-    checkIntegers("slice", { start: start ?? 0, end: end ?? 0, step });
-    check(step > 0, () => "slice step must be positive");
-    let s = start ?? 0;
-    let e = end ?? size;
-    s = Math.min(Math.max(s < 0 ? s + size : s, 0), size);
-    e = Math.min(Math.max(e < 0 ? e + size : e, s), size);
-    return [s, Math.ceil((e - s) / step)];
-}
-
-/** Parses a Python slice such as `"1:-1"` or `"::2"` into its bounds and step. */
-function parseSlice(text: string): [number | null, number | null, number] {
-    const match = /^\s*(-?\d+)?\s*:\s*(-?\d+)?\s*(?::\s*(-?\d+)?\s*)?$/.exec(text);
-    if (match === null) {
-        throw new Error(`Invalid index "${text}": expected an integer, a slice such as "1:3" or "::2", "..." or null`);
-    }
-    const parse = (part: string | undefined) => (part === undefined ? null : parseInt(part, 10));
-    return [parse(match[1]), parse(match[2]), parse(match[3]) ?? 1];
 }
 
 /**
