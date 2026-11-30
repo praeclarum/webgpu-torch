@@ -152,7 +152,7 @@ export function slice(
 }
 
 /**
- * Indexes `input` like Python's `input[indices]` with basic indexing, which
+ * Indexes `input` like Python's `x[indices]` with basic indexing, which
  * JavaScript has no syntax for. There is one entry per dimension, in order;
  * dimensions without an entry are kept whole. Entries are typed values,
  * never strings to parse:
@@ -179,11 +179,13 @@ export function slice(
  * index(x, [], [null, -1])          // x[:, :-1]
  * index(x, "...", [null, null, 2])  // x[..., ::2]
  * index(x, 0, null, [1, 4])         // x[0, None, 1:4]
+ * index(x, [], [], pos).copy_(k)    // x[:, :, pos] = k
  * ```
  *
- * The result is a view sharing `input`'s storage, so writing it in place
- * writes `input`: `index(cache, [], [], pos).copy_(k)` is
- * `cache[:, :, pos] = k`. See `docs/slicing.md`.
+ * The result is a view sharing `input`'s storage, so nothing is copied and
+ * writing the result in place writes `input`, as in the last example.
+ * Annotate an index kept in a variable as a `Slice` or a `TensorIndex`.
+ * See `docs/slicing.md`.
  *
  * @param input the tensor to index
  * @param indices one `TensorIndex` for each dimension to index: an integer, a `Slice`, `null` or `"..."`

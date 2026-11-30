@@ -467,25 +467,43 @@ export class Tensor extends TensorBase {
         return aops.gather(this, dim, index);
     }
     /**
-     * Basic indexing, like Python's `tensor[indices]`, with one entry per
-     * dimension, in order:
+     * Indexes this tensor like Python's `x[indices]` with basic indexing, which
+     * JavaScript has no syntax for. There is one entry per dimension, in order;
+     * dimensions without an entry are kept whole. Entries are typed values,
+     * never strings to parse:
      *
-     * - an integer selects an element and removes the dimension;
-     * - a slice `[start, stop]` or `[start, stop, step]` keeps a range, with
-     *   `null` for a part that is left out, and `[]` keeps the whole dimension;
-     * - `null` inserts a dimension of size 1;
-     * - `"..."` stands for every dimension that no other entry indexes.
+     * | Entry | Python | Effect on its dimension |
+     * | --- | --- | --- |
+     * | integer `i` | `i` | selects element `i` and removes the dimension |
+     * | `[start, stop]` | `start:stop` | keeps the elements from `start` up to, but not including, `stop` |
+     * | `[start, stop, step]` | `start:stop:step` | keeps every `step`th of those elements |
+     * | `[]` | `:` | keeps the whole dimension |
+     * | `null` | `None` | inserts a new dimension of size 1 |
+     * | `"..."` | `...` | stands for every dimension that no other entry indexes; at most one |
+     *
+     * In a slice, `null` stands for a part that is left out: `[1, null]` is
+     * `1:`, `[null, -1]` is `:-1` and `[null, null, 2]` is `::2`. Integers and
+     * slice bounds may be negative to count from the end. Slice bounds are
+     * clamped to the dimension, so a slice may be empty; an integer out of
+     * range is an error. The step must be positive. A one-element `[n]` is
+     * rejected, because it could mean `:n` or `n:`.
      *
      * ```ts
      * x.index(0)                       // x[0]
      * x.index([1, null])               // x[1:]
      * x.index([], [null, -1])          // x[:, :-1]
      * x.index("...", [null, null, 2])  // x[..., ::2]
+     * x.index(0, null, [1, 4])         // x[0, None, 1:4]
      * x.index([], [], pos).copy_(k)    // x[:, :, pos] = k
      * ```
      *
-     * Returns a view sharing this tensor's storage. See the `index` function
-     * for the full rules and `docs/slicing.md`.
+     * The result is a view sharing this tensor's storage, so nothing is copied and
+     * writing the result in place writes this tensor, as in the last example.
+     * Annotate an index kept in a variable as a `Slice` or a `TensorIndex`.
+     * See `docs/slicing.md`.
+     *
+     * @param indices one `TensorIndex` for each dimension to index: an integer, a `Slice`, `null` or `"..."`
+     * @returns a view of the indexed elements
      */
     index(...indices: TensorIndex[]): Tensor {
         return aops.index(this, ...indices);
