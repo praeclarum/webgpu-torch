@@ -467,8 +467,25 @@ export class Tensor extends TensorBase {
         return aops.gather(this, dim, index);
     }
     /**
-     * Basic indexing, like Python's `tensor[indices]`: `x.index(0, [1, null], "...")`
-     * is `x[0, 1:, ...]`. See `index` and `TensorIndex`.
+     * Basic indexing, like Python's `tensor[indices]`, with one entry per
+     * dimension, in order:
+     *
+     * - an integer selects an element and removes the dimension;
+     * - a slice `[start, stop]` or `[start, stop, step]` keeps a range, with
+     *   `null` for a part that is left out, and `[]` keeps the whole dimension;
+     * - `null` inserts a dimension of size 1;
+     * - `"..."` stands for every dimension that no other entry indexes.
+     *
+     * ```ts
+     * x.index(0)                       // x[0]
+     * x.index([1, null])               // x[1:]
+     * x.index([], [null, -1])          // x[:, :-1]
+     * x.index("...", [null, null, 2])  // x[..., ::2]
+     * x.index([], [], pos).copy_(k)    // x[:, :, pos] = k
+     * ```
+     *
+     * Returns a view sharing this tensor's storage. See the `index` function
+     * for the full rules and `docs/slicing.md`.
      */
     index(...indices: TensorIndex[]): Tensor {
         return aops.index(this, ...indices);

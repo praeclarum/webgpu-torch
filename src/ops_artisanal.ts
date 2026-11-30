@@ -153,11 +153,41 @@ export function slice(
 
 /**
  * Indexes `input` like Python's `input[indices]` with basic indexing, which
- * JavaScript has no syntax for. Each entry is a `TensorIndex`: an integer, a
- * `Slice`, `null` or `"..."`. `index(x, "...", [null, 2])` is `x[..., :2]`
- * and `index(cache, [], [], pos)` is `cache[:, :, pos]`. The result is a
- * view sharing `input`'s storage, so writing it in place, as in
- * `index(cache, [], [], pos).copy_(k)`, writes `input`.
+ * JavaScript has no syntax for. There is one entry per dimension, in order;
+ * dimensions without an entry are kept whole. Entries are typed values,
+ * never strings to parse:
+ *
+ * | Entry | Python | Effect on its dimension |
+ * | --- | --- | --- |
+ * | integer `i` | `i` | selects element `i` and removes the dimension |
+ * | `[start, stop]` | `start:stop` | keeps the elements from `start` up to, but not including, `stop` |
+ * | `[start, stop, step]` | `start:stop:step` | keeps every `step`th of those elements |
+ * | `[]` | `:` | keeps the whole dimension |
+ * | `null` | `None` | inserts a new dimension of size 1 |
+ * | `"..."` | `...` | stands for every dimension that no other entry indexes; at most one |
+ *
+ * In a slice, `null` stands for a part that is left out: `[1, null]` is
+ * `1:`, `[null, -1]` is `:-1` and `[null, null, 2]` is `::2`. Integers and
+ * slice bounds may be negative to count from the end. Slice bounds are
+ * clamped to the dimension, so a slice may be empty; an integer out of
+ * range is an error. The step must be positive. A one-element `[n]` is
+ * rejected, because it could mean `:n` or `n:`.
+ *
+ * ```ts
+ * index(x, 0)                       // x[0]
+ * index(x, [1, null])               // x[1:]
+ * index(x, [], [null, -1])          // x[:, :-1]
+ * index(x, "...", [null, null, 2])  // x[..., ::2]
+ * index(x, 0, null, [1, 4])         // x[0, None, 1:4]
+ * ```
+ *
+ * The result is a view sharing `input`'s storage, so writing it in place
+ * writes `input`: `index(cache, [], [], pos).copy_(k)` is
+ * `cache[:, :, pos] = k`. See `docs/slicing.md`.
+ *
+ * @param input the tensor to index
+ * @param indices one `TensorIndex` for each dimension to index: an integer, a `Slice`, `null` or `"..."`
+ * @returns a view of the indexed elements
  */
 export function index(input: Tensor, ...indices: TensorIndex[]): Tensor {
     return selection(input, (view) => indexView(view, indices));
