@@ -28,7 +28,7 @@ Everything lives flat in `src/`. Data flows through these layers, top to bottom:
 | Public API | `index.ts`, `ops_opgen.ts`, `ops_artisanal.ts`, `factories.ts`, `tensor.ts` | `torch.add(a, b)` / `a.add(b)` style functions and `Tensor` methods |
 | NN | `nn_module.ts`, `nn_*.ts`, `init.ts`, `optim.ts`, `serialization.ts` | `Module`, `Parameter`, layers, initializers, optimizers, safetensors, ONNX |
 | Autograd | `autograd.ts`, `functions_opgen.ts`, `functions_artisanal.ts`, `ops_high.ts` | `AutoFunction` classes with `forward` / `setupContext` / `backward` |
-| Dispatch | `dispatch_elementwise.ts`, `dispatch_reduce.ts`, `dispatch_matmul.ts`, `dispatch_index.ts` | The only layer that chooses kernels: picks the fastest variant for the operands' layouts and runs it ([docs/layer_dispatch.md](docs/layer_dispatch.md)) |
+| Dispatch | `dispatch_elementwise.ts`, `dispatch_reduce.ts` | Selects and runs specialized kernels; migration status and planned families: [docs/layer_dispatch.md](docs/layer_dispatch.md) |
 | Lazy graph | `graph.ts` | `SourceNode`, `KernelNode`, `ViewNode`; deferred execution and buffer reuse |
 | Kernels | `kernel.ts`, `kernels.ts`, `kernels_opgen.ts`, `kernels_artisanal.ts` | `KernelSpec` registry; WGSL and JavaScript emission |
 | Op definitions | `op_spec.ts`, `op_table.ts`, `opgen.ts`, `expr.ts` | Declarative op table and the expression language behind it |
